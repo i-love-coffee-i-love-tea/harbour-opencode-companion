@@ -102,12 +102,22 @@ Page {
 
             property var job: modelData
 
-            // Shell jobs open their accumulated output; other kinds have
-            // no output stream here.
+            // Shells open their accumulated output; subagents open the
+            // child session's chat (watch the subagent work live). Other
+            // kinds have nowhere to go yet.
             MouseArea {
                 anchors.fill: parent
-                enabled: (job.kind === "shell") && (job.shellID || "").length > 0
-                onClicked: page.showOutput(job.shellID)
+                enabled: ((job.kind === "shell" && (job.shellID || "").length > 0)
+                          || (job.kind === "subagent"
+                              && (job.childSessionID || "").length > 0))
+                onClicked: {
+                    if (job.kind === "shell") {
+                        page.showOutput(job.shellID)
+                    } else if (job.kind === "subagent") {
+                        pageStack.push(Qt.resolvedUrl("ChatPage.qml"),
+                                       { sessionId: job.childSessionID })
+                    }
+                }
             }
 
             Column {

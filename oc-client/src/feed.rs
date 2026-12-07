@@ -49,6 +49,101 @@ pub struct ToolView {
     pub status: ToolStatus,
     /// First chars of the tool output, when available.
     pub output: Option<String>,
+    /// Line diff of an edit-style call (old/new strings present) — the
+    /// replacement rendered as removed/added lines instead of raw input.
+    pub diff: Option<Vec<DiffLine>>,
+}
+
+/// One line of an edit diff. `op` is `" "` (context), `"-"` (removed) or
+/// `"+"` (added).
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffLine {
+    pub op: &'static str,
+    pub text: String,
+}
+
+/// Compact line diff of an edit: the common prefix/suffix stay as context,
+/// the replaced middle becomes removals + additions. Capped hard so a huge
+/// edit can't bloat the feed: 60 change lines per side, 3 context lines,
+/// 160 chars per line. `None` when there is nothing to show.
+fn edit_diff(old: &str, new: &str) -> Option<Vec<DiffLine>> {
+    const CTX: usize = 3;
+    const MAX_CHANGE: usize = 60;
+    const LINE_CAP: usize = 160;
+    let o: Vec<&str> = old.lines().collect();
+    let n: Vec<&str> = new.lines().collect();
+    let mut pre = 0;
+    while pre < o.len() && pre < n.len() && o[pre] == n[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf + pre < o.len() && suf + pre < n.len() && o[o.len() - 1 - suf] == n[n.len() - 1 - suf]
+    {
+        suf += 1;
+    }
+    let mid_o = &o[pre..o.len() - suf];
+    let mid_n = &n[pre..n.len() - suf];
+    if mid_o.is_empty() && mid_n.is_empty() {
+        return None;
+    }
+    let cap = |s: &str| -> String {
+        if s.chars().count() <= LINE_CAP {
+            s.to_string()
+        } else {
+            let c: String = s.chars().take(LINE_CAP).collect();
+            format!("{c}…")
+        }
+    };
+    let mut out = Vec::new();
+    let pstart = pre.saturating_sub(CTX);
+    for l in &o[pstart..pre] {
+        out.push(DiffLine {
+            op: " ",
+            text: cap(l),
+        });
+    }
+    let mut hidden = 0;
+    for (i, l) in mid_o.iter().enumerate() {
+        if i < MAX_CHANGE {
+            out.push(DiffLine {
+                op: "-",
+                text: cap(l),
+            });
+        } else {
+            hidden += 1;
+        }
+    }
+    for (i, l) in mid_n.iter().enumerate() {
+        if i < MAX_CHANGE {
+            out.push(DiffLine {
+                op: "+",
+                text: cap(l),
+            });
+        } else {
+            hidden += 1;
+        }
+    }
+    let sstart = o.len().saturating_sub(suf.min(CTX));
+    for l in &o[sstart..] {
+        out.push(DiffLine {
+            op: " ",
+            text: cap(l),
+        });
+    }
+    if hidden > 0 {
+        out.push(DiffLine {
+            op: " ",
+            text: format!("… {hidden} more lines"),
+        });
+    }
+    Some(out)
+}
+
+/// Extract an edit diff from a tool input object (`oldString`/`newString`).
+fn diff_from_input(v: &serde_json::Value) -> Option<Vec<DiffLine>> {
+    let old = v.get("oldString").and_then(|s| s.as_str())?;
+    let new = v.get("newString").and_then(|s| s.as_str())?;
+    edit_diff(old, new)
 }
 
 /// One renderable part of a message.
@@ -270,8 +365,12 @@ impl FeedState {
                 if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
                     let raw = ev.data.get("text").and_then(|v| v.as_str()).unwrap_or("");
                     let summary = summarize_tool_input(raw);
+                    // Edit-style inputs also become a rendered line diff.
+                    let diff = serde_json::from_str::<serde_json::Value>(raw)
+                        .ok()
+                        .and_then(|v| diff_from_input(&v));
                     let name = self.tool_names.get(call).cloned().unwrap_or_else(|| "tool".into());
-                    self.set_tool_input(mid, call, &name, summary);
+                    self.set_tool_input(mid, call, &name, summary, diff);
                 }
                 None
             }
@@ -432,6 +531,7 @@ impl FeedState {
             input: String::new(),
             status,
             output: None,
+            diff: None,
         }));
         self.tools.insert(key, self.feed.messages[msg_idx].parts.len() - 1);
     }
@@ -442,7 +542,14 @@ impl FeedState {
         self.feed.messages[msg_idx].parts.get_mut(part_idx)
     }
 
-    fn set_tool_input(&mut self, mid: &str, call: &str, name: &str, summary: String) {
+    fn set_tool_input(
+        &mut self,
+        mid: &str,
+        call: &str,
+        name: &str,
+        summary: String,
+        diff: Option<Vec<DiffLine>>,
+    ) {
         self.tool_names.insert(call.to_string(), name.to_string());
         // The part may not exist yet (input.ended racing input.started).
         if self.tool_part_mut(mid, call).is_none() {
@@ -451,6 +558,9 @@ impl FeedState {
         }
         if let Some(PartView::Tool(t)) = self.tool_part_mut(mid, call) {
             t.input = summary;
+            if t.diff.is_none() {
+                t.diff = diff;
+            }
             if t.name.is_empty() || t.name == "tool" {
                 t.name = name.to_string();
             }
@@ -522,14 +632,21 @@ fn part_view_from_json(part: &serde_json::Value) -> PartView {
                     _ => ToolStatus::Pending,
                 })
                 .unwrap_or(ToolStatus::Pending);
-            let input = state
-                .and_then(|s| s.get("input"))
+            let input_value = state.and_then(|s| s.get("input"));
+            let input = input_value
                 .map(summarize_tool_input_value)
                 .unwrap_or_default();
+            let diff = input_value.and_then(diff_from_input);
             let output = state
                 .and_then(|s| s.get("output").or_else(|| s.get("content")))
                 .and_then(tool_output_from_value);
-            PartView::Tool(ToolView { name, input, status, output })
+            PartView::Tool(ToolView {
+                name,
+                input,
+                status,
+                output,
+                diff,
+            })
         }
         other => {
             log::debug!("feed: unknown history part type {other:?}, showing raw");
@@ -784,6 +901,30 @@ mod tests {
         assert_eq!(summarize_tool_input("not json at all"), "not json at all");
         let long = summarize_tool_input(&format!("{{\"command\":\"{}\"}}", "x".repeat(400)));
         assert!(long.chars().count() <= 301, "summary must be truncated: {long}");
+    }
+
+    #[test]
+    fn edit_diffs_show_only_the_changed_middle() {
+        let d = edit_diff("a\nb\nc\nd\ne\nf\ng\nh", "a\nb\nX\nY\ne\nf\ng\nh").unwrap();
+        let rendered: Vec<String> = d.iter().map(|l| format!("{}{}", l.op, l.text)).collect();
+        // 2 prefix context lines, the replaced middle, 3 suffix context.
+        assert_eq!(
+            rendered,
+            vec![" a", " b", "-c", "-d", "+X", "+Y", " f", " g", " h"]
+        );
+    }
+
+    #[test]
+    fn edit_diff_edge_cases() {
+        // Identical strings have nothing to show.
+        assert!(edit_diff("same\nlines", "same\nlines").is_none());
+        // Pure insertion: only additions.
+        let d = edit_diff("a\nb", "a\nb\nc").unwrap();
+        let rendered: Vec<String> = d.iter().map(|l| format!("{}{}", l.op, l.text)).collect();
+        assert_eq!(rendered, vec![" a", " b", "+c"]);
+        // The input-object extractor needs both fields.
+        assert!(diff_from_input(&serde_json::json!({"path": "/x"})).is_none());
+        assert!(diff_from_input(&serde_json::json!({"oldString": "a", "newString": "b"})).is_some());
     }
 
     #[test]
