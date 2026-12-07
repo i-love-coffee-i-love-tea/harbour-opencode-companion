@@ -105,6 +105,7 @@ install -m 644 %{_sourcedir}/icons/172x172/%{name}.png %{buildroot}%{_datadir}/i
 
 %files
 %defattr(-,root,root,-)
+%license LICENSE
 %{_bindir}/%{name}
 %{_datadir}/%{name}/qml
 %{_datadir}/applications/%{name}.desktop

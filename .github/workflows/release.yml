@@ -25,6 +25,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # The Sailfish 5.1 SDK's cargo (1.75) cannot read lockfile v4.
+      - name: Check Cargo.lock format
+        run: |
+          V=$(grep -m1 '^version' Cargo.lock | awk '{print $3}')
+          if [ "$V" != "3" ]; then
+            echo "ERROR: Cargo.lock is version $V — the Sailfish 5.1 SDK cargo requires v3."
+            exit 1
+          fi
+
       - name: Run cargo test
         run: cargo test -p oc-client
 
