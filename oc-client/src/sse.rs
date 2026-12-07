@@ -120,6 +120,35 @@ mod tests {
     }
 
     #[test]
+    fn pending_data_survives_a_split_between_data_line_and_boundary() {
+        // A TCP chunk may end right after `data: {...}` and before the
+        // blank line that dispatches it: the accumulated payload lives in
+        // `pending` and must survive the next feed() call, or the event
+        // vanishes silently.
+        let mut parser = SseParser::new();
+        let mut out = std::collections::VecDeque::new();
+        parser.feed(b"data: {\"type\":\"session.idle\"}\n", &mut out);
+        assert!(out.is_empty(), "dispatch waits for the blank line");
+        parser.feed(b"\ndata: {\"type\":\"second\"}\n\n", &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].data, "{\"type\":\"session.idle\"}");
+        assert_eq!(out[1].data, "{\"type\":\"second\"}");
+    }
+
+    #[test]
+    fn multi_line_event_survives_a_split_between_its_data_lines() {
+        // Same for a multi-line (pretty-printed) event: a chunk boundary
+        // between two data: lines must not drop the first line.
+        let mut parser = SseParser::new();
+        let mut out = std::collections::VecDeque::new();
+        parser.feed(b"data: line1\n", &mut out);
+        assert!(out.is_empty());
+        parser.feed(b"data: line2\n\n", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].data, "line1\nline2");
+    }
+
+    #[test]
     fn frames_do_not_bleed_across_boundaries() {
         // Regression: data of event N+1 must never append to event N.
         let stream = b"data: first\n\ndata: second\n\n";

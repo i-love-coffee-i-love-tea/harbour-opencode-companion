@@ -606,9 +606,10 @@ mod tests {
     #[test]
     fn wire_stream_becomes_envelopes() {
         // Raw wire bytes -> SseFrames -> envelopes, exactly what events()
-        // does per chunk: heartbeats emit nothing, a JSON payload split
-        // across two data: lines reassembles, and one bad frame yields a
-        // lone Err without poisoning its neighbours.
+        // does per chunk. Fed in three TCP-style pieces that split the
+        // stream at its nastiest spots: between a data line and the blank
+        // line that dispatches it, and inside a multi-line frame. One bad
+        // frame must yield a lone Err without poisoning its neighbours.
         let wire = concat!(
             ": heartbeat\n\n",
             "data: {\"type\":\"session.idle\",\"data\":{\"sessionID\":\"ses_1\"}}\n\n",
@@ -617,7 +618,17 @@ mod tests {
             "data: \"data\":{\"sessionID\":\"ses_1\",\"assistantMessageID\":\"msg_1\",\"ordinal\":0,\"delta\":\"done\"}}\n\n",
             "data: not-json\n\n",
         );
-        let frames = crate::sse::parse_all(wire.as_bytes());
+        let end_of_first_line =
+            wire.find("\"sessionID\":\"ses_1\"}}\n").map(|i| i + 22).unwrap();
+        let mid_multiline = wire.find("assistantMessageID").unwrap();
+        let mut parser = SseParser::new();
+        let mut out = std::collections::VecDeque::new();
+        parser.feed(wire[..end_of_first_line].as_bytes(), &mut out);
+        assert!(out.is_empty(), "dispatch waits for the blank line");
+        parser.feed(wire[end_of_first_line..mid_multiline].as_bytes(), &mut out);
+        assert_eq!(out.len(), 1, "the idle frame dispatches on its blank line");
+        parser.feed(wire[mid_multiline..].as_bytes(), &mut out);
+        let frames: Vec<_> = out.into_iter().collect();
         assert_eq!(frames.len(), 3, "heartbeats and blank lines emit nothing");
         let results: Vec<_> = frames.into_iter().map(parse_envelope).collect();
 
