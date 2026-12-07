@@ -152,17 +152,7 @@ fn main() {
     let mut app = QmlApp::application(APP_NAME.to_string());
     install_qt_file_logger();
     app.set_object_property("bridge".into(), bridge_pinned);
-    // Diagnostic bisection: OPENCODE_TRIVIAL_QML=1 loads a trivial page
-    // instead of the real UI. If the trivial page renders, the Rust
-    // bootstrap (bridge, worker, type registration) is fine and the white
-    // page lives in the QML content; if it is white too, the bootstrap is
-    // the suspect.
-    let qml = if std::env::var_os("OPENCODE_TRIVIAL_QML").is_some() {
-        QmlApp::path_to("qml/trivial.qml".into())
-    } else {
-        QmlApp::path_to(MAIN_QML.into())
-    };
-    app.set_source(qml);
+    app.set_source(QmlApp::path_to(MAIN_QML.into()));
     app.show_full_screen();
     app.exec();
 
