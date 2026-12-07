@@ -1,0 +1,72 @@
+name: Build RPM
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  version-check:
+    name: Version Consistency Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check version consistency
+        run: |
+          CARGO_VERSION=$(grep '^version' harbour-opencode/Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+          SPEC_VERSION=$(grep '^Version:' rpm/harbour-opencode.spec | awk '{print $2}')
+          echo "App version: $CARGO_VERSION"
+          echo "Spec version: $SPEC_VERSION"
+          if [ "$CARGO_VERSION" != "$SPEC_VERSION" ]; then
+            echo "ERROR: Version mismatch! Cargo=$CARGO_VERSION, Spec=$SPEC_VERSION"
+            exit 1
+          fi
+
+  test:
+    name: Run Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # oc-client is pure Rust (no Qt bindings) and host-testable; the
+      # app crate itself only cross-compiles for Sailfish (sfdk builds it).
+      - name: Run cargo test
+        run: cargo test -p oc-client
+
+  build-rpm:
+    name: Build RPM (${{ matrix.arch }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [aarch64, armv7hl, i486]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Build RPM package
+        uses: R1tschY/sailfish-build-rpm@v1
+        with:
+          arch: ${{ matrix.arch }}
+          release: '5.1.0.11'
+          output-dir: ./rpms
+
+      - name: Upload RPM Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: harbour-opencode-${{ matrix.arch }}-rpm
+          path: ./rpms/*.rpm
+          if-no-files-found: error

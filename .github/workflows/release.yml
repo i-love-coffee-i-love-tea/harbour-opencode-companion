@@ -1,0 +1,159 @@
+name: Release & Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v0.1.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run cargo test
+        run: cargo test -p oc-client
+
+  build-rpm:
+    name: Build RPM (${{ matrix.arch }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [aarch64, armv7hl, i486]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Build RPM package
+        uses: R1tschY/sailfish-build-rpm@v1
+        with:
+          arch: ${{ matrix.arch }}
+          release: '5.1.0.11'
+          output-dir: ./rpms
+
+      - name: Upload RPM Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: harbour-opencode-${{ matrix.arch }}-rpm
+          path: ./rpms/*.rpm
+          if-no-files-found: error
+
+  github-release:
+    name: Create GitHub Release
+    needs: build-rpm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download built RPM
+        uses: actions/download-artifact@v8
+        with:
+          path: ./dist
+          merge-multiple: true
+
+      - name: Generate Checksums
+        working-directory: ./dist
+        run: |
+          ls -la
+          sha256sum *.rpm > sha256sums.txt
+          cat sha256sums.txt
+
+      - name: Upload RPM to release
+        working-directory: ./dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — uploading missing artifacts"
+            gh release upload "$TAG" \
+              --repo "${{ github.repository }}" \
+              *.rpm \
+              sha256sums.txt || {
+              echo "Some artifacts already exist in the release — that's OK, missing ones were added."
+            }
+          else
+            echo "Creating release for tag: $TAG"
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "harbour-opencode $TAG" \
+              --generate-notes \
+              *.rpm \
+              sha256sums.txt
+          fi
+
+  openrepos-publish:
+    name: Publish to OpenRepos.net
+    needs: [build-rpm, github-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built RPM
+        uses: actions/download-artifact@v8
+        with:
+          path: ./dist
+          merge-multiple: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: stable
+          install-chromedriver: false
+
+      - name: Install ChromeDriver
+        uses: nanasess/setup-chromedriver@master
+
+      - name: Install OpenRepos WebClient
+        run: |
+          python -m pip install --upgrade pip
+          pip install openrepos-webclient
+
+      - name: Upload RPMs to OpenRepos.net
+        env:
+          OPENREPOS_USERNAME: ${{ secrets.OPENREPOS_USERNAME }}
+          OPENREPOS_PASSWORD: ${{ secrets.OPENREPOS_PASSWORD }}
+        run: |
+          if [ -z "$OPENREPOS_USERNAME" ] || [ -z "$OPENREPOS_PASSWORD" ]; then
+            echo "::warning ::OPENREPOS_USERNAME or OPENREPOS_PASSWORD secret is not configured. Skipping OpenRepos upload."
+            exit 0
+          fi
+
+          for RPM in ./dist/*.aarch64.rpm ./dist/*.armv7hl.rpm ./dist/*.i486.rpm; do
+            if [ ! -f "$RPM" ]; then
+              echo "::warning ::$RPM not found, skipping"
+              continue
+            fi
+            echo "Uploading $(basename "$RPM")..."
+            openrepos \
+              --username "$OPENREPOS_USERNAME" \
+              --password "$OPENREPOS_PASSWORD" \
+              --xvfb \
+              --webdriver chrome \
+              upload-rpm \
+                --appname harbour-opencode \
+                --platform SailfishOS \
+                --category Applications \
+                "$RPM" || echo "::warning ::Failed to upload $(basename "$RPM"), continuing"
+          done
