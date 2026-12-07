@@ -24,7 +24,7 @@ CoverBackground {
     }
 
     CoverPlaceholder {
-        text: "opencode"
+        text: "OpenCode Client"
     }
 
     Column {

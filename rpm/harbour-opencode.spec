@@ -1,5 +1,5 @@
 Name:       harbour-opencode
-Summary:    opencode server client for Sailfish OS
+Summary:    OpenCode client for Sailfish OS
 Version:    0.1.0
 Release:    1
 Group:      Applications
@@ -76,7 +76,7 @@ Type=Application
 X-Nemo-Application-Type=silica-qt5
 Icon=%{name}
 Exec=%{name}
-Name=opencode
+Name=OpenCode Client
 
 [X-Sailjail]
 Permissions=Internet
