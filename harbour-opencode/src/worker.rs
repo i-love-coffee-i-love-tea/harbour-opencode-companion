@@ -56,14 +56,23 @@ struct State {
     /// Session list should be refetched (debounced by `SESSION_REFRESH`).
     sessions_dirty: bool,
     last_session_fetch: Option<Instant>,
+    /// Last pending-dialog fetch (debounced by `DIALOG_REFRESH`).
+    last_dialog_fetch: Option<Instant>,
     /// Server version shown in the status detail while connected.
     detail: String,
     /// Event types already warned about (log once per type).
     logged_unknown: HashSet<String>,
+    /// The jobs endpoint is experimental; a missing/broken one is warned
+    /// about once, then silently tolerated (the rest of the app works).
+    jobs_error_logged: bool,
 }
 
 const SESSION_REFRESH: Duration = Duration::from_secs(2);
 const CMD_TICK: Duration = Duration::from_millis(200);
+/// Pending dialogs block the agent, so they are refetched periodically
+/// even without any SSE event — a silently dead stream (suspend, half-open
+/// TCP) must never leave a stale dialog on screen.
+const DIALOG_REFRESH: Duration = Duration::from_secs(5);
 
 async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
     let mut st = State::default();
@@ -99,6 +108,14 @@ async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
                     st.refresh_sessions(&shared).await;
                     st.sessions_dirty = false;
                 }
+                let dialogs_due = st.current.is_some()
+                    && st
+                        .last_dialog_fetch
+                        .map(|t| t.elapsed() >= DIALOG_REFRESH)
+                        .unwrap_or(true);
+                if dialogs_due {
+                    st.refresh_dialogs(&shared).await;
+                }
             }
             Some(msg) = rx.recv() => {
                 match msg {
@@ -106,6 +123,10 @@ async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
                     WorkerMsg::StreamUp => {
                         log::info!("event stream up");
                         set(&shared, |s| s.detail = st.detail.clone());
+                        // Everything that happened while the stream was down
+                        // is lost; rebuild the current view from the server.
+                        st.sessions_dirty = true;
+                        st.resync_after_stream_up(&shared).await;
                     }
                     WorkerMsg::StreamDown(e) => {
                         log::warn!("event stream down, reconnecting: {e}");
@@ -212,6 +233,7 @@ impl State {
                 // Pending dialogs block the agent — fetch them together with
                 // the history so the chat opens with any dialog already up.
                 self.refresh_dialogs(shared).await;
+                self.refresh_session_meta(shared).await;
             }
             Cmd::CloseSession => {
                 self.current = None;
@@ -235,16 +257,25 @@ impl State {
                     role: Role::User,
                     model: None,
                     created: Some(now),
+                    tps: None,
                     parts: vec![PartView::Text { text: text.clone() }],
                     live: false,
                 });
                 self.feed.feed.busy = true;
                 self.publish_feed(shared);
-                if let Err(e) = client.send_prompt(&current, &text).await {
-                    log::warn!("prompt to {current}: {e}");
-                    self.feed.feed.note = Some(format!("send failed: {e}"));
-                    self.feed.feed.busy = false;
-                    self.publish_feed(shared);
+                match client.send_prompt(&current, &text).await {
+                    Ok(()) => {
+                        // A stale error banner should not linger over the new turn.
+                        if self.feed.feed.note.take().is_some() {
+                            self.publish_feed(shared);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("prompt to {current}: {e}");
+                        self.feed.feed.note = Some(format!("send failed: {e}"));
+                        self.feed.feed.busy = false;
+                        self.publish_feed(shared);
+                    }
                 }
             }
             Cmd::Interrupt => {
@@ -263,6 +294,7 @@ impl State {
                 match client.reply_permission(&current, &request_id, &decision, msg).await {
                     Ok(()) => {
                         log::info!("permission {request_id}: {decision}");
+                        self.feed.feed.note = None;
                         self.refresh_dialogs(shared).await;
                     }
                     Err(e) => {
@@ -287,6 +319,7 @@ impl State {
                 match client.reply_form(&current, &form_id, &answer).await {
                     Ok(()) => {
                         log::info!("form {form_id} answered");
+                        self.feed.feed.note = None;
                         self.refresh_dialogs(shared).await;
                     }
                     Err(e) => {
@@ -302,6 +335,7 @@ impl State {
                 match client.cancel_form(&current, &form_id).await {
                     Ok(()) => {
                         log::info!("form {form_id} cancelled");
+                        self.feed.feed.note = None;
                         self.refresh_dialogs(shared).await;
                     }
                     Err(e) => {
@@ -310,6 +344,33 @@ impl State {
                         self.publish_feed(shared);
                     }
                 }
+            }
+            Cmd::ClearNote => {
+                if self.feed.feed.note.take().is_some() {
+                    self.publish_feed(shared);
+                }
+            }
+            Cmd::RefreshDialogs => {
+                // Sent by the QML page when it becomes active again — the
+                // stream may have died while the app was suspended.
+                self.refresh_dialogs(shared).await;
+            }
+            Cmd::ShowShellOutput { shell_id } => {
+                let text = match self.client.clone() {
+                    Some(client) => match client.shell_output(&shell_id).await {
+                        Ok(t) => t,
+                        Err(e) => {
+                            log::warn!("shell output of {shell_id}: {e}");
+                            format!("output unavailable: {e}")
+                        }
+                    },
+                    None => "not connected".to_string(),
+                };
+                set(shared, |s| {
+                    s.shell_output_id = shell_id.clone();
+                    s.shell_output_text = text;
+                    s.shell_output_version += 1;
+                });
             }
             Cmd::Shutdown => {
                 // Filtered out by the command loop in `run()` (it returns
@@ -398,9 +459,14 @@ impl State {
         // Dialog lifecycle events are rare and the refetch is two cheap GETs;
         // they are deliberately NOT gated on a session match (form.created
         // nests the sessionID inside data.form, and payloads may vary).
+        // Process events (shell lifecycle, job updates) likewise carry no
+        // top-level sessionID; the jobs refetch filters by the current
+        // session server-side.
         let dialog_event =
             ev.kind.starts_with("permission.") || ev.kind.starts_with("form.");
-        if !dialog_event {
+        let process_event =
+            ev.kind.starts_with("shell.") || ev.kind.starts_with("experimental.job.");
+        if !(dialog_event || process_event) {
             let Some(current) = self.current.clone() else { return };
             if ev.session_id() != Some(current.as_str()) {
                 return;
@@ -413,21 +479,54 @@ impl State {
                 );
             }
         }
-        if dialog_event {
-            // The pending lists are the source of truth; event payloads are
-            // only a wake-up call.
+        if dialog_event || process_event {
+            // The pending lists and the running-jobs list are the source of
+            // truth; event payloads are only a wake-up call.
             self.refresh_dialogs(shared).await;
         } else {
+            if ev.kind == "session.idle" {
+                // Turn over: the settled message now carries tokens + timing,
+                // and the context window has its new size.
+                self.stamp_last_tps().await;
+                self.refresh_session_meta(shared).await;
+            }
             self.publish_feed(shared);
         }
     }
 
+    /// Fetch the last assistant message's settled detail (tokens, timing)
+    /// and stamp its generation speed onto the view. The event stream never
+    /// carries per-message token counts, so a message built live would
+    /// otherwise show no speed until the app is reopened.
+    async fn stamp_last_tps(&mut self) {
+        let Some(client) = self.client.clone() else { return };
+        let Some(current) = self.current.clone() else { return };
+        let last_id = self
+            .feed
+            .feed
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == oc_client::feed::Role::Assistant)
+            .map(|m| m.id.clone());
+        let Some(mid) = last_id else { return };
+        let Ok(detail) = client.message(&current, &mid).await else {
+            return;
+        };
+        if let Some(tps) = oc_client::feed::compute_tps(detail.tokens.as_ref(), detail.time.as_ref()) {
+            log::info!("message {mid}: {tps} tok/s");
+            self.feed.set_tps(&mid, tps);
+        }
+    }
+
     /// Fetch the pending permission requests and forms of the current
-    /// session and publish the feed. Errors are logged, never fatal: a
-    /// failed fetch just means dialogs appear on the next event/open.
+    /// session, plus its running background jobs, and publish the feed.
+    /// Errors are logged, never fatal: a failed fetch just means the next
+    /// event/open repopulates the lists.
     async fn refresh_dialogs(&mut self, shared: &Arc<Mutex<Shared>>) {
         let Some(client) = self.client.clone() else { return };
         let Some(current) = self.current.clone() else { return };
+        self.last_dialog_fetch = Some(Instant::now());
         let permissions = match client.permissions(&current).await {
             Ok(p) => p,
             Err(e) => {
@@ -442,8 +541,94 @@ impl State {
                 Vec::new()
             }
         };
+        // Experimental endpoint — a server without it (or a hiccup) must
+        // not spam the log every few seconds.
+        let jobs = match client.jobs(&current).await {
+            Ok(j) => {
+                self.jobs_error_logged = false;
+                j
+            }
+            Err(e) => {
+                if !self.jobs_error_logged {
+                    log::warn!("running jobs of {current}: {e}");
+                    self.jobs_error_logged = true;
+                }
+                Vec::new()
+            }
+        };
         self.feed.set_dialogs(permissions, forms);
+        self.feed.set_jobs(jobs);
         self.publish_feed(shared);
+    }
+
+    /// Fetch the session's project directory and current context-window
+    /// size. Context size = the last settled assistant call's prompt tokens
+    /// (input + cache read/write — cached tokens still occupy the window).
+    /// It only changes when a turn completes, so this runs on session open
+    /// and on `session.idle`, not per event. Errors are tolerated: the
+    /// header simply shows no figure until the next attempt.
+    async fn refresh_session_meta(&mut self, shared: &Arc<Mutex<Shared>>) {
+        let Some(client) = self.client.clone() else { return };
+        let Some(current) = self.current.clone() else { return };
+        let mut project_dir = String::new();
+        let mut context_tokens = None;
+        if let Ok(info) = client.session_info(&current).await {
+            project_dir = info
+                .get("location")
+                .and_then(|l| l.get("directory"))
+                .and_then(|d| d.as_str())
+                .unwrap_or("")
+                .to_string();
+        }
+        if let Ok(ctx) = client.context(&current).await {
+            // Newest first: the last assistant call with settled tokens IS
+            // the current context size.
+            for m in ctx.iter().rev() {
+                if m.get("type").and_then(|t| t.as_str()) != Some("assistant") {
+                    continue;
+                }
+                let Some(tokens) = m.get("tokens").filter(|t| t.is_object()) else {
+                    continue;
+                };
+                let input = tokens
+                    .get("input")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let cache = tokens.get("cache");
+                let read = cache
+                    .and_then(|c| c.get("read"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let write = cache
+                    .and_then(|c| c.get("write"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if input + read + write > 0 {
+                    context_tokens = Some(input + read + write);
+                }
+                break;
+            }
+        }
+        self.feed.set_session_meta(project_dir, context_tokens);
+        self.publish_feed(shared);
+    }
+
+    /// Rebuild the current session's view after the event stream
+    /// (re)connected: events missed during the gap never arrive, so history
+    /// (and with it the live message state) is refetched, and the pending
+    /// dialogs are pulled along by `refresh_dialogs`.
+    async fn resync_after_stream_up(&mut self, shared: &Arc<Mutex<Shared>>) {
+        let Some(client) = self.client.clone() else { return };
+        let Some(current) = self.current.clone() else { return };
+        match client.messages(&current).await {
+            Ok(messages) => {
+                log::info!("resynced history of {current} after stream (re)connect");
+                self.feed.load_history(&messages);
+            }
+            Err(e) => log::warn!("resync history of {current}: {e}"),
+        }
+        self.refresh_dialogs(shared).await;
+        self.refresh_session_meta(shared).await;
     }
 
     fn publish_feed(&self, shared: &Arc<Mutex<Shared>>) {

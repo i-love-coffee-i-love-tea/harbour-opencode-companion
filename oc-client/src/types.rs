@@ -120,6 +120,16 @@ pub struct MessageTime {
     pub streamed: Option<u64>,
 }
 
+/// `tokens` object of an assistant message (server schema `TokenUsage.Info`;
+/// only the generated counts matter for the render speed).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MessageTokens {
+    #[serde(default)]
+    pub output: Option<u64>,
+    #[serde(default)]
+    pub reasoning: Option<u64>,
+}
+
 /// One entry of `GET /api/session/{id}/message` (`{data: [Message]}`).
 ///
 /// User messages carry their text at the top level; assistant messages carry
@@ -142,6 +152,10 @@ pub struct Message {
     pub model: Option<ModelRef>,
     #[serde(default)]
     pub content: Vec<serde_json::Value>,
+    /// Token usage — assistant messages only, and only once the message has
+    /// settled (live-streamed messages report `null` until then).
+    #[serde(default)]
+    pub tokens: Option<MessageTokens>,
 }
 
 impl Message {

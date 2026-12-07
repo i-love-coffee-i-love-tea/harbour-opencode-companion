@@ -52,6 +52,17 @@ pub enum Cmd {
     CancelForm {
         form_id: String,
     },
+    /// Dismiss the error/notice banner (tap on the red banner).
+    ClearNote,
+    /// Refetch pending dialogs — sent by the QML page when it becomes
+    /// active again, in case the event stream died while the app was
+    /// suspended.
+    RefreshDialogs,
+    /// Fetch one shell's accumulated output for the viewer (keyed by
+    /// `shell_id`; the result arrives via `Shared::shell_output*`).
+    ShowShellOutput {
+        shell_id: String,
+    },
     /// Sent by `main` after the QML event loop ends; exits the worker loop.
     Shutdown,
 }
@@ -73,6 +84,12 @@ pub struct Shared {
     pub feed_version: u64,
     pub sessions_json: String,
     pub feed_json: String,
+    /// Shell the viewer currently shows (echoed back so QML can match).
+    pub shell_output_id: String,
+    /// Accumulated output text (or the error message) of that shell.
+    pub shell_output_text: String,
+    /// Bumped on every finished viewer fetch.
+    pub shell_output_version: u64,
 }
 
 /// The QObject exposed to QML as the `bridge` context property.
@@ -145,6 +162,21 @@ pub struct AppBridge {
         self.push(Cmd::CancelForm { form_id: form_id.to_string() });
     }),
 
+    /// Dismiss the error/notice banner.
+    clear_note: qt_method!(fn clear_note(&self) {
+        self.push(Cmd::ClearNote);
+    }),
+
+    /// Refetch pending dialogs (called when the chat page becomes active).
+    refresh_dialogs: qt_method!(fn refresh_dialogs(&self) {
+        self.push(Cmd::RefreshDialogs);
+    }),
+
+    /// Fetch one shell's output for the processes viewer.
+    request_shell_output: qt_method!(fn request_shell_output(&self, shell_id: QString) {
+        self.push(Cmd::ShowShellOutput { shell_id: shell_id.to_string() });
+    }),
+
     /// Small JSON snapshot polled by QML:
     /// `{connection, detail, current, currentTitle, busy, sessionsVersion, feedVersion}`
     status_json: qt_method!(fn status_json(&self) -> QString {
@@ -163,6 +195,7 @@ pub struct AppBridge {
             "busy": guard.busy,
             "sessionsVersion": guard.sessions_version,
             "feedVersion": guard.feed_version,
+            "shellOutputVersion": guard.shell_output_version,
         });
         QString::from(json.to_string().as_str())
     }),
@@ -180,6 +213,20 @@ pub struct AppBridge {
         match self.shared.lock() {
             Ok(g) => QString::from(g.feed_json.as_str()),
             Err(_) => QString::from("{\"messages\":[]}"),
+        }
+    }),
+
+    /// Shell viewer payload `{id, text}` (fetch when `shellOutputVersion`
+    /// changed). `text` carries the error message when the fetch failed.
+    shell_output_json: qt_method!(fn shell_output_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(
+                serde_json::json!({ "id": g.shell_output_id.as_str(),
+                                    "text": g.shell_output_text.as_str() })
+                    .to_string()
+                    .as_str(),
+            ),
+            Err(_) => QString::from("{\"id\":\"\",\"text\":\"\"}"),
         }
     }),
 

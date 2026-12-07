@@ -167,6 +167,63 @@ impl Client {
         Ok(out)
     }
 
+    /// `GET /api/session/{id}/message/{messageID}` — one message with full
+    /// detail (tokens, timing). Used to stamp generation speed onto a live
+    /// message once its turn has ended; the event stream never carries
+    /// per-message token counts.
+    pub async fn message(&self, session_id: &str, message_id: &str) -> Result<Message, String> {
+        let path = format!(
+            "/api/session/{}/message/{}",
+            urlencode(session_id),
+            urlencode(message_id)
+        );
+        self.get_json(&path).await
+    }
+
+    /// `GET /api/session/{id}` — session info. `data.location.directory`
+    /// is the project path; `data.tokens` the cumulative usage.
+    pub async fn session_info(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        self.get_json(&format!("/api/session/{}", urlencode(session_id)))
+            .await
+    }
+
+    /// `GET /api/session/{id}/context` — the messages that make up the
+    /// current context window. Assistant entries carry their settled token
+    /// usage, so the last settled one gives the live context size.
+    pub async fn context(&self, session_id: &str) -> Result<Vec<serde_json::Value>, String> {
+        self.get_json(&format!("/api/session/{}/context", urlencode(session_id)))
+            .await
+    }
+
+    /// `GET /api/experimental/job?sessionID=…&status=running` — the
+    /// background processes owned by a session: `Job.Shell` (kind "shell")
+    /// and `Job.Subagent` (kind "subagent", with `childSessionID`/`agent`/
+    /// `description`). Passed through as raw JSON — new job kinds (image,
+    /// video, …) render generically instead of breaking the client. Shells
+    /// are deleted shortly after they exit, so this list IS the running
+    /// view; there is no history here by design.
+    pub async fn jobs(&self, session_id: &str) -> Result<Vec<serde_json::Value>, String> {
+        let path = format!(
+            "/api/experimental/job?sessionID={}&status=running",
+            urlencode(session_id)
+        );
+        self.get_json(&path).await
+    }
+
+    /// `GET /api/shell/{id}/output` — accumulated output of one shell.
+    /// The response `data` is `{output, cursor, size, truncated}`; only the
+    /// text is relevant here (a very long run is capped client-side by the
+    /// QML viewer).
+    pub async fn shell_output(&self, shell_id: &str) -> Result<String, String> {
+        let path = format!("/api/shell/{}/output", urlencode(shell_id));
+        let value = self.get_value(&path).await?;
+        Ok(unwrap_data(value)
+            .get("output")
+            .and_then(|o| o.as_str())
+            .unwrap_or("")
+            .to_string())
+    }
+
     /// `GET /api/session/{id}/permission` — pending permission requests
     /// (server schema `Permission.Request`; passed through as raw JSON so
     /// new server fields never break the client).

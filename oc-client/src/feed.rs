@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::types::{EventEnvelope, Message};
+use crate::types::{EventEnvelope, Message, MessageTime, MessageTokens};
 
 /// Who wrote a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -71,6 +71,10 @@ pub struct MessageView {
     /// `provider/model` of assistant messages.
     pub model: Option<String>,
     pub created: Option<u64>,
+    /// Generated tokens per second of the generation phase
+    /// (first token → stream end), rounded to one decimal. `None` while the
+    /// message is still streaming or tokens are unavailable.
+    pub tps: Option<f64>,
     pub parts: Vec<PartView>,
     /// True while the server is still streaming this message.
     pub live: bool,
@@ -93,6 +97,17 @@ pub struct Feed {
     /// Pending forms — agent questions (server `Form.Info` objects:
     /// `id`, `title`, `fields[]` with `key`/`type`/`title`/`options`/…).
     pub forms: Vec<serde_json::Value>,
+    /// Running background processes of the session (server `Job.Info`
+    /// objects — shells and subagents; raw JSON passthrough, refetched on
+    /// `shell.*` / `experimental.job.*` events and periodically).
+    pub jobs: Vec<serde_json::Value>,
+    /// Project working directory of the session (from `Session.Info`
+    /// `location.directory`; empty until fetched).
+    pub project_dir: String,
+    /// Approximate size of the current context window in tokens — the last
+    /// settled assistant call's prompt (input + cache read/write). `None`
+    /// until the first turn of the session has settled.
+    pub context_tokens: Option<u64>,
 }
 
 /// Which kind of stream a live accumulator tracks.
@@ -126,6 +141,9 @@ impl Default for Feed {
             unknown_events: 0,
             permissions: Vec::new(),
             forms: Vec::new(),
+            jobs: Vec::new(),
+            project_dir: String::new(),
+            context_tokens: None,
         }
     }
 }
@@ -159,6 +177,7 @@ impl FeedState {
                 role: if m.is_user() { Role::User } else { Role::Assistant },
                 model: m.model.as_ref().map(|m| m.to_string()),
                 created: m.time.as_ref().and_then(|t| t.created),
+                tps: compute_tps(m.tokens.as_ref(), m.time.as_ref()),
                 parts,
                 live: false,
             };
@@ -173,6 +192,25 @@ impl FeedState {
     pub fn set_dialogs(&mut self, permissions: Vec<serde_json::Value>, forms: Vec<serde_json::Value>) {
         self.feed.permissions = permissions;
         self.feed.forms = forms;
+    }
+
+    /// Replace the running-jobs list with freshly fetched server state.
+    pub fn set_jobs(&mut self, jobs: Vec<serde_json::Value>) {
+        self.feed.jobs = jobs;
+    }
+
+    /// Record the session's project directory and current context size.
+    pub fn set_session_meta(&mut self, project_dir: String, context_tokens: Option<u64>) {
+        self.feed.project_dir = project_dir;
+        self.feed.context_tokens = context_tokens;
+    }
+
+    /// Stamp the generation speed onto a (live-built) message once its detail
+    /// has been fetched — event streams carry no token counts.
+    pub fn set_tps(&mut self, message_id: &str, tps: f64) {
+        if let Some(&idx) = self.msg_index.get(message_id) {
+            self.feed.messages[idx].tps = Some(tps);
+        }
     }
 
     /// Apply one server event. Returns `Some(event type)` when the type is
@@ -336,6 +374,7 @@ impl FeedState {
             role,
             model,
             created: ev.created,
+            tps: None,
             parts: Vec::new(),
             live: true,
         };
@@ -438,6 +477,26 @@ impl EventEnvelope {
             data: serde_json::Value::Null,
         }
     }
+}
+
+/// Generated tokens per second over the generation phase (first token →
+/// stream end) — the queueing/tool time before the first token is excluded,
+/// so the number reflects how fast the model actually wrote. Rounded to one
+/// decimal; `None` when tokens or usable timestamps are missing.
+pub fn compute_tps(tokens: Option<&MessageTokens>, time: Option<&MessageTime>) -> Option<f64> {
+    let tokens = tokens?;
+    let generated = tokens.output.unwrap_or(0) as f64 + tokens.reasoning.unwrap_or(0) as f64;
+    if generated <= 0.0 {
+        return None;
+    }
+    let time = time?;
+    let start = time.first_token.or(time.created)?;
+    let end = time.streamed?;
+    let secs = (end.saturating_sub(start)) as f64 / 1000.0;
+    if secs < 0.05 {
+        return None;
+    }
+    Some((generated / secs * 10.0).round() / 10.0)
 }
 
 /// Map one raw history content part to a view part.
@@ -749,10 +808,17 @@ mod tests {
             vec![serde_json::json!({"id": "per_1", "action": "bash", "resources": ["ls"]})],
             vec![serde_json::json!({"id": "frm_1", "title": "Q", "fields": []})],
         );
+        st.set_jobs(vec![serde_json::json!({
+            "kind": "shell", "id": "job_1", "sessionID": "ses_1",
+            "status": "running", "command": "ls -la",
+            "time": {"started": 1000}
+        })]);
         let v = serde_json::to_value(&st.feed).unwrap();
         assert_eq!(v["permissions"][0]["id"], "per_1");
         assert_eq!(v["permissions"][0]["action"], "bash");
         assert_eq!(v["forms"][0]["title"], "Q");
+        assert_eq!(v["jobs"][0]["kind"], "shell");
+        assert_eq!(v["jobs"][0]["command"], "ls -la");
     }
 
     #[test]
@@ -771,5 +837,56 @@ mod tests {
         let v = serde_json::to_value(&st.feed).unwrap();
         assert_eq!(v["messages"][0]["parts"][0]["kind"], "text");
         assert_eq!(v["messages"][0]["parts"][0]["text"], "hi");
+    }
+
+    #[test]
+    fn tps_is_generated_tokens_over_generation_time() {
+        let tokens = serde_json::from_value::<MessageTokens>(
+            json!({"output": 900, "reasoning": 100}),
+        )
+        .unwrap();
+        // 1000 tokens over (5000 - 3000) ms = 500 tok/s.
+        let time =
+            serde_json::from_value::<MessageTime>(json!({"created": 1000, "firstToken": 3000, "streamed": 5000}))
+                .unwrap();
+        assert_eq!(compute_tps(Some(&tokens), Some(&time)), Some(500.0));
+
+        // Missing timestamps / tokens / zero output → no speed shown.
+        assert_eq!(compute_tps(None, Some(&time)), None);
+        assert_eq!(compute_tps(Some(&tokens), None), None);
+        let no_tokens = serde_json::from_value::<MessageTokens>(json!({})).unwrap();
+        assert_eq!(compute_tps(Some(&no_tokens), Some(&time)), None);
+        let fast =
+            serde_json::from_value::<MessageTime>(json!({"created": 1, "firstToken": 2, "streamed": 3}))
+                .unwrap();
+        assert_eq!(compute_tps(Some(&tokens), Some(&fast)), None);
+        // Falls back to `created` when there is no first-token marker.
+        let no_first =
+            serde_json::from_value::<MessageTime>(json!({"created": 1000, "streamed": 3000})).unwrap();
+        assert_eq!(compute_tps(Some(&tokens), Some(&no_first)), Some(500.0));
+    }
+
+    #[test]
+    fn history_carries_tps_and_set_tps_stamps_live_messages() {
+        let mut st = FeedState::new();
+        let messages: Vec<Message> = vec![serde_json::from_value(json!({
+            "id": "msg_a", "type": "assistant",
+            "time": {"created": 1000, "firstToken": 2000, "streamed": 4000},
+            "tokens": {"output": 500, "reasoning": 0},
+            "content": [{"type": "text", "text": "done"}]
+        }))
+        .unwrap()];
+        st.load_history(&messages);
+        assert_eq!(st.feed.messages[0].tps, Some(250.0));
+
+        // Live-built messages start without tps; the worker stamps them
+        // after fetching the settled message detail.
+        let mut st2 = FeedState::new();
+        st2.apply(&text_delta("msg_l", 0, "hi"));
+        assert_eq!(st2.feed.messages[0].tps, None);
+        st2.set_tps("msg_l", 42.5);
+        assert_eq!(st2.feed.messages[0].tps, Some(42.5));
+        let v = serde_json::to_value(&st2.feed).unwrap();
+        assert_eq!(v["messages"][0]["tps"], 42.5);
     }
 }
