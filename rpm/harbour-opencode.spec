@@ -1,0 +1,108 @@
+Name:       harbour-opencode
+Summary:    opencode server client for Sailfish OS
+Version:    0.1.0
+Release:    1
+Group:      Applications
+License:    MIT
+URL:        https://github.com/gobuki/harbour-opencode
+Source0:    %{name}-%{version}.tar.bz2
+Requires:   sailfishsilica-qt5
+BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
+BuildRequires:  pkgconfig(Qt5Core)
+BuildRequires:  pkgconfig(Qt5Qml)
+BuildRequires:  pkgconfig(Qt5Quick)
+BuildRequires:  cargo
+BuildRequires:  rust
+BuildRequires:  rust-std-static
+BuildRequires:  gcc-c++
+BuildRequires:  meego-rpm-config
+BuildRequires:  patchelf
+
+# Exclude Qt5Widgets — not actually used, but pulled in by cpp_build auto-linking
+%define __requires_exclude ^libQt5Widgets.*$
+
+%description
+harbour-opencode is a native Sailfish OS client for the opencode server
+(`opencode serve`). It shows your sessions and lets you watch the agent
+work live — text, reasoning and tool calls stream in over SSE — and send
+prompts from the phone. The opencode engine always runs on your computer;
+the phone is a thin monitor and chat client.
+
+%prep
+%setup -q -n %{name}-%{version}
+
+%build
+
+# qmake setup (following Whisperfish's approach): qttypes tries qmake6 first,
+# so point it straight to qmake.
+export QMAKE=/usr/bin/qmake
+
+# Cross-compilation setup (following Whisperfish's approach)
+%ifarch aarch64
+export SB2_RUST_TARGET_TRIPLE=aarch64-unknown-linux-gnu
+export CFLAGS_aarch64_unknown_linux_gnu=$CFLAGS
+export CXXFLAGS_aarch64_unknown_linux_gnu=$CXXFLAGS
+%endif
+
+rustc --version
+cargo --version
+
+export CARGO_BUILD_JOBS=4
+cargo build --release --locked -p harbour-opencode -j 4
+
+%install
+rm -rf %{buildroot}
+mkdir -p %{buildroot}%{_bindir}
+
+# Find the binary — cargo puts it in target/<triple>/release/ when cross-compiling
+BINARY=$(find target -name harbour-opencode -type f -path "*/release/harbour-opencode" | head -1)
+if [ -z "$BINARY" ]; then
+  echo "ERROR: harbour-opencode binary not found in target/"
+  find target -name harbour-opencode -type f
+  exit 1
+fi
+install -m 755 "$BINARY" %{buildroot}%{_bindir}/%{name}
+
+# Remove spurious QtWidgets dependency (pulled in by cpp_build, not actually used)
+patchelf --remove-needed libQt5Widgets.so.5 %{buildroot}%{_bindir}/%{name} 2>/dev/null || true
+
+mkdir -p %{buildroot}%{_datadir}/%{name}/qml
+cp -r qml/* %{buildroot}%{_datadir}/%{name}/qml/
+
+mkdir -p %{buildroot}%{_datadir}/applications
+cat > %{buildroot}%{_datadir}/applications/%{name}.desktop << EOF
+[Desktop Entry]
+Type=Application
+X-Nemo-Application-Type=silica-qt5
+Icon=%{name}
+Exec=%{name}
+Name=opencode
+
+[X-Sailjail]
+Permissions=Internet
+OrganizationName=org.gobuki
+ApplicationName=harbour-opencode
+EOF
+
+mkdir -p %{buildroot}%{_sysconfdir}/sailjail/permissions
+install -m 644 %{_sourcedir}/%{name}.profile %{buildroot}%{_sysconfdir}/sailjail/permissions/
+
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/86x86/apps
+install -m 644 %{_sourcedir}/icons/86x86/%{name}.png %{buildroot}%{_datadir}/icons/hicolor/86x86/apps/%{name}.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/108x108/apps
+install -m 644 %{_sourcedir}/icons/108x108/%{name}.png %{buildroot}%{_datadir}/icons/hicolor/108x108/apps/%{name}.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/128x128/apps
+install -m 644 %{_sourcedir}/icons/128x128/%{name}.png %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/%{name}.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/172x172/apps
+install -m 644 %{_sourcedir}/icons/172x172/%{name}.png %{buildroot}%{_datadir}/icons/hicolor/172x172/apps/%{name}.png
+
+%files
+%defattr(-,root,root,-)
+%{_bindir}/%{name}
+%{_datadir}/%{name}/qml
+%{_datadir}/applications/%{name}.desktop
+%config %{_sysconfdir}/sailjail/permissions/%{name}.profile
+%{_datadir}/icons/hicolor/86x86/apps/%{name}.png
+%{_datadir}/icons/hicolor/108x108/apps/%{name}.png
+%{_datadir}/icons/hicolor/128x128/apps/%{name}.png
+%{_datadir}/icons/hicolor/172x172/apps/%{name}.png

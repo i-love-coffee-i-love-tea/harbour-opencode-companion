@@ -1,0 +1,24 @@
+[package]
+name = "harbour-opencode"
+version = "0.1.0"
+edition = "2021"
+description = "Native Sailfish OS client for a remote opencode server"
+
+[dependencies]
+oc-client = { path = "../oc-client" }
+sailors = { path = "../vendor/sailors" }
+qmetaobject = { path = "../vendor/qmetaobject-sfos-rs/qmetaobject" }
+serde_json = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+tokio = { workspace = true }
+futures-util = { workspace = true }
+# The cpp! macro installs the Qt message handler behind the qtlog.txt
+# diagnostic (see src/main.rs); cpp_build compiles it at build time.
+cpp = "0.5"
+
+[build-dependencies]
+cpp_build = "0.5"
+
+[package.metadata.sailfish]
+# sfdk/merSDK hints live in rpm/harbour-opencode.spec

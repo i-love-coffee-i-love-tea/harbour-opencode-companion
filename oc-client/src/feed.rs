@@ -1,0 +1,775 @@
+//! The chat feed: turns server events and message history into the view the
+//! QML renders, and keeps it live while the agent works.
+//!
+//! Everything here is pure state logic — no IO — so it is unit-tested against
+//! event sequences captured from a real opencode 2.4.4 server.
+//!
+//! Event vocabulary handled (server 2.4.x, `GET /api/event`):
+//! - `session.step.started|first-token|streamed|ended`
+//! - `session.text.started|delta|ended`
+//! - `session.reasoning.started|delta|ended`
+//! - `session.tool.input.started|input.ended|called|progress|success|failed`
+//! - `session.idle`, `session.error`
+//! - `permission.asked|replied`, `form.created|replied|cancelled` — the
+//!   worker refetches the pending lists on these (payloads not parsed here)
+//! Unknown event types are counted and reported to the caller for logging —
+//! they are never silently dropped.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+
+use crate::types::{EventEnvelope, Message};
+
+/// Who wrote a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// Lifecycle of a tool call, as reported by the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolStatus {
+    /// Announced, no result yet.
+    Pending,
+    Running,
+    Success,
+    Failed,
+}
+
+/// A tool call row in the feed: what was called, with what, and how it went.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolView {
+    pub name: String,
+    /// One-line summary of the call input (`command`, file path, …).
+    pub input: String,
+    pub status: ToolStatus,
+    /// First chars of the tool output, when available.
+    pub output: Option<String>,
+}
+
+/// One renderable part of a message.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum PartView {
+    Text { text: String },
+    Reasoning { text: String },
+    Tool(ToolView),
+    /// A part type this client does not know yet — rendered raw so nothing
+    /// the server says is ever invisible.
+    Unknown { raw: String },
+}
+
+/// One message in the feed.
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageView {
+    pub id: String,
+    pub role: Role,
+    /// `provider/model` of assistant messages.
+    pub model: Option<String>,
+    pub created: Option<u64>,
+    pub parts: Vec<PartView>,
+    /// True while the server is still streaming this message.
+    pub live: bool,
+}
+
+/// The whole feed of one session, ready to serialize for QML.
+#[derive(Debug, Clone, Serialize)]
+pub struct Feed {
+    pub messages: Vec<MessageView>,
+    /// The session is processing right now.
+    pub busy: bool,
+    /// Last server-side error or notice (shown until replaced).
+    pub note: Option<String>,
+    /// How many events of unknown types arrived (debug visibility).
+    pub unknown_events: usize,
+    /// Pending permission requests (server `Permission.Request` objects,
+    /// passed through as raw JSON — the QML renders `action`, `resources`,
+    /// `message`; new server fields never break the client).
+    pub permissions: Vec<serde_json::Value>,
+    /// Pending forms — agent questions (server `Form.Info` objects:
+    /// `id`, `title`, `fields[]` with `key`/`type`/`title`/`options`/…).
+    pub forms: Vec<serde_json::Value>,
+}
+
+/// Which kind of stream a live accumulator tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum StreamKind {
+    Text,
+    Reasoning,
+}
+
+/// Mutable bookkeeping behind [`Feed`] (not serialized).
+#[derive(Debug, Default)]
+pub struct FeedState {
+    pub feed: Feed,
+    /// message id → index in `feed.messages`.
+    msg_index: HashMap<String, usize>,
+    /// (message id, ordinal, kind) → part index in that message.
+    streams: HashMap<(String, u32, StreamKind), usize>,
+    /// (message id, tool call id) → part index in that message.
+    tools: HashMap<(String, String), usize>,
+    /// Tool call ids already resolved to a part (input.ended may arrive
+    /// before/after input.started depending on timing).
+    tool_names: HashMap<String, String>,
+}
+
+impl Default for Feed {
+    fn default() -> Self {
+        Self {
+            messages: Vec::new(),
+            busy: false,
+            note: None,
+            unknown_events: 0,
+            permissions: Vec::new(),
+            forms: Vec::new(),
+        }
+    }
+}
+
+impl FeedState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rebuild the feed from a `GET /api/session/{id}/message` history.
+    /// Called on session open and whenever a resync is needed.
+    pub fn load_history(&mut self, messages: &[Message]) {
+        self.feed.messages.clear();
+        self.msg_index.clear();
+        self.streams.clear();
+        self.tools.clear();
+        self.tool_names.clear();
+        for m in messages {
+            let mut parts = Vec::new();
+            if m.is_user() {
+                if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
+                    parts.push(PartView::Text { text: text.to_string() });
+                }
+            } else {
+                for part in &m.content {
+                    parts.push(part_view_from_json(part));
+                }
+            }
+            let view = MessageView {
+                id: m.id.clone(),
+                role: if m.is_user() { Role::User } else { Role::Assistant },
+                model: m.model.as_ref().map(|m| m.to_string()),
+                created: m.time.as_ref().and_then(|t| t.created),
+                parts,
+                live: false,
+            };
+            self.msg_index.insert(view.id.clone(), self.feed.messages.len());
+            self.feed.messages.push(view);
+        }
+    }
+
+    /// Replace the pending dialog lists (permissions / forms) with freshly
+    /// fetched server state. Called on session open and after every
+    /// `permission.*` / `form.*` event or reply.
+    pub fn set_dialogs(&mut self, permissions: Vec<serde_json::Value>, forms: Vec<serde_json::Value>) {
+        self.feed.permissions = permissions;
+        self.feed.forms = forms;
+    }
+
+    /// Apply one server event. Returns `Some(event type)` when the type is
+    /// not understood, so the caller can log it (once per type) — unknown
+    /// events are counted, never silently dropped.
+    pub fn apply<'a>(&mut self, ev: &'a EventEnvelope) -> Option<&'a str> {
+        match ev.kind.as_str() {
+            "session.step.started" => {
+                self.feed.busy = true;
+                if let Some(id) = ev.assistant_message_id() {
+                    self.ensure_message(id, Role::Assistant, ev);
+                }
+                None
+            }
+            "session.text.started" | "session.reasoning.started" => {
+                let kind = if ev.kind.contains("text") { StreamKind::Text } else { StreamKind::Reasoning };
+                if let (Some(mid), Some(ord)) = (ev.assistant_message_id(), ev.ordinal()) {
+                    self.ensure_stream(mid, ord, kind, ev);
+                }
+                None
+            }
+            "session.text.delta" | "session.reasoning.delta" => {
+                let kind = if ev.kind.contains("text") { StreamKind::Text } else { StreamKind::Reasoning };
+                if let (Some(mid), Some(ord), Some(delta)) =
+                    (ev.assistant_message_id(), ev.ordinal(), ev.delta())
+                {
+                    self.append_stream(mid, ord, kind, delta);
+                }
+                None
+            }
+            "session.text.ended" | "session.reasoning.ended" => {
+                let kind = if ev.kind.contains("text") { StreamKind::Text } else { StreamKind::Reasoning };
+                if let (Some(mid), Some(ord), Some(text)) =
+                    (ev.assistant_message_id(), ev.ordinal(), ev.final_text())
+                {
+                    // The final text is authoritative: it replaces whatever
+                    // the deltas accumulated (a dropped chunk cannot corrupt
+                    // the view permanently).
+                    self.set_stream_final(mid, ord, kind, text);
+                }
+                None
+            }
+            "session.tool.input.started" => {
+                if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
+                    let name = ev
+                        .data
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tool")
+                        .to_string();
+                    self.tool_names.insert(call.to_string(), name);
+                    self.ensure_tool(mid, call, ToolStatus::Running, ev);
+                }
+                None
+            }
+            "session.tool.input.ended" => {
+                if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
+                    let raw = ev.data.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let summary = summarize_tool_input(raw);
+                    let name = self.tool_names.get(call).cloned().unwrap_or_else(|| "tool".into());
+                    self.set_tool_input(mid, call, &name, summary);
+                }
+                None
+            }
+            "session.tool.called" | "session.tool.progress" => {
+                // `called` repeats the tool with its (possibly streamed) input;
+                // `progress` carries metadata we do not render yet. Both are
+                // understood — nothing to change in the view.
+                None
+            }
+            "session.tool.success" => {
+                if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
+                    let output = tool_output_preview(&ev.data);
+                    self.set_tool_status(mid, call, ToolStatus::Success, output);
+                }
+                None
+            }
+            "session.tool.failed" => {
+                if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
+                    let output = tool_output_preview(&ev.data);
+                    self.set_tool_status(mid, call, ToolStatus::Failed, output);
+                }
+                None
+            }
+            "session.step.ended" => {
+                // A step ending with tool calls is followed by the next step;
+                // any other finish reason ends the turn.
+                let finish = ev.data.get("finish").and_then(|v| v.as_str()).unwrap_or("");
+                if finish != "tool-calls" {
+                    self.feed.busy = false;
+                    for m in &mut self.feed.messages {
+                        m.live = false;
+                    }
+                }
+                None
+            }
+            "session.idle" => {
+                self.feed.busy = false;
+                for m in &mut self.feed.messages {
+                    m.live = false;
+                }
+                None
+            }
+            "session.error" => {
+                self.feed.busy = false;
+                self.feed.note = Some(human_error(&ev.data));
+                None
+            }
+            // Dialog lifecycle. The payloads are deliberately NOT parsed
+            // here: on any of these the worker refetches the authoritative
+            // pending lists from the server (`GET …/permission`, `GET …/form`),
+            // so a changed event shape can never desync the UI.
+            "permission.asked"
+            | "permission.replied"
+            | "form.created"
+            | "form.replied"
+            | "form.cancelled" => None,
+            // Server-level events that carry no per-message content. The
+            // worker acts on session lifecycle ones by resyncing the session
+            // list; the feed itself stays untouched.
+            "server.connected"
+            | "session.updated"
+            | "session.deleted"
+            | "session.compaction.started"
+            | "session.compaction.ended"
+            | "session.usage.updated"
+            | "project.updated"
+            | "shell.created"
+            | "shell.exited"
+            | "shell.deleted"
+            | "experimental.job.updated" => None,
+            other => {
+                self.feed.unknown_events += 1;
+                Some(other)
+            }
+        }
+    }
+
+    // ---- internals -------------------------------------------------------
+
+    fn ensure_message(&mut self, id: &str, role: Role, ev: &EventEnvelope) -> usize {
+        if let Some(&idx) = self.msg_index.get(id) {
+            return idx;
+        }
+        let model = ev
+            .data
+            .get("model")
+            .filter(|m| m.is_object())
+            .map(|m| {
+                format!(
+                    "{}/{}",
+                    m.get("providerID").and_then(|v| v.as_str()).unwrap_or(""),
+                    m.get("id").and_then(|v| v.as_str()).unwrap_or("")
+                )
+                .trim_matches('/')
+                .to_string()
+            })
+            .filter(|s| !s.is_empty() && s != "/");
+        let view = MessageView {
+            id: id.to_string(),
+            role,
+            model,
+            created: ev.created,
+            parts: Vec::new(),
+            live: true,
+        };
+        self.msg_index.insert(id.to_string(), self.feed.messages.len());
+        self.feed.messages.push(view);
+        self.feed.messages.len() - 1
+    }
+
+    fn ensure_stream(&mut self, mid: &str, ord: u32, kind: StreamKind, ev: &EventEnvelope) {
+        let key = (mid.to_string(), ord, kind);
+        if self.streams.contains_key(&key) {
+            return;
+        }
+        let msg_idx = self.ensure_message(mid, Role::Assistant, ev);
+        let part = match kind {
+            StreamKind::Text => PartView::Text { text: String::new() },
+            StreamKind::Reasoning => PartView::Reasoning { text: String::new() },
+        };
+        self.feed.messages[msg_idx].parts.push(part);
+        self.streams.insert(key, self.feed.messages[msg_idx].parts.len() - 1);
+    }
+
+    fn append_stream(&mut self, mid: &str, ord: u32, kind: StreamKind, delta: &str) {
+        self.ensure_stream(mid, ord, kind, &EventEnvelope::synthetic());
+        let Some(&part_idx) = self.streams.get(&(mid.to_string(), ord, kind)) else { return };
+        let msg_idx = self.msg_index[mid] as usize;
+        if let Some(PartView::Text { text }) | Some(PartView::Reasoning { text }) =
+            self.feed.messages[msg_idx].parts.get_mut(part_idx)
+        {
+            text.push_str(delta);
+        }
+    }
+
+    fn set_stream_final(&mut self, mid: &str, ord: u32, kind: StreamKind, text: &str) {
+        let Some(&part_idx) = self.streams.get(&(mid.to_string(), ord, kind)) else { return };
+        let msg_idx = self.msg_index[mid] as usize;
+        let part = match kind {
+            StreamKind::Text => PartView::Text { text: text.to_string() },
+            StreamKind::Reasoning => PartView::Reasoning { text: text.to_string() },
+        };
+        if part_idx < self.feed.messages[msg_idx].parts.len() {
+            self.feed.messages[msg_idx].parts[part_idx] = part;
+        }
+    }
+
+    fn ensure_tool(&mut self, mid: &str, call: &str, status: ToolStatus, ev: &EventEnvelope) {
+        let key = (mid.to_string(), call.to_string());
+        if self.tools.contains_key(&key) {
+            return;
+        }
+        let msg_idx = self.ensure_message(mid, Role::Assistant, ev);
+        let name = self.tool_names.get(call).cloned().unwrap_or_else(|| "tool".into());
+        self.feed.messages[msg_idx].parts.push(PartView::Tool(ToolView {
+            name,
+            input: String::new(),
+            status,
+            output: None,
+        }));
+        self.tools.insert(key, self.feed.messages[msg_idx].parts.len() - 1);
+    }
+
+    fn tool_part_mut(&mut self, mid: &str, call: &str) -> Option<&mut PartView> {
+        let &part_idx = self.tools.get(&(mid.to_string(), call.to_string()))?;
+        let msg_idx = *self.msg_index.get(mid)? as usize;
+        self.feed.messages[msg_idx].parts.get_mut(part_idx)
+    }
+
+    fn set_tool_input(&mut self, mid: &str, call: &str, name: &str, summary: String) {
+        self.tool_names.insert(call.to_string(), name.to_string());
+        // The part may not exist yet (input.ended racing input.started).
+        if self.tool_part_mut(mid, call).is_none() {
+            let ev = EventEnvelope::synthetic();
+            self.ensure_tool(mid, call, ToolStatus::Pending, &ev);
+        }
+        if let Some(PartView::Tool(t)) = self.tool_part_mut(mid, call) {
+            t.input = summary;
+            if t.name.is_empty() || t.name == "tool" {
+                t.name = name.to_string();
+            }
+        }
+    }
+
+    fn set_tool_status(&mut self, mid: &str, call: &str, status: ToolStatus, output: Option<String>) {
+        if let Some(PartView::Tool(t)) = self.tool_part_mut(mid, call) {
+            t.status = status;
+            if output.is_some() {
+                t.output = output;
+            }
+        }
+    }
+}
+
+impl EventEnvelope {
+    /// A minimal envelope for internal calls that only need the type.
+    fn synthetic() -> Self {
+        Self {
+            id: String::new(),
+            created: None,
+            kind: String::new(),
+            data: serde_json::Value::Null,
+        }
+    }
+}
+
+/// Map one raw history content part to a view part.
+fn part_view_from_json(part: &serde_json::Value) -> PartView {
+    let ptype = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match ptype {
+        "text" => PartView::Text {
+            text: part.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        },
+        "reasoning" => PartView::Reasoning {
+            text: part.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        },
+        "tool" => {
+            let name = part.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
+            let state = part.get("state");
+            let status = state
+                .and_then(|s| s.get("status"))
+                .and_then(|v| v.as_str())
+                .map(|s| match s {
+                    "completed" | "success" => ToolStatus::Success,
+                    "error" | "failed" => ToolStatus::Failed,
+                    "running" => ToolStatus::Running,
+                    _ => ToolStatus::Pending,
+                })
+                .unwrap_or(ToolStatus::Pending);
+            let input = state
+                .and_then(|s| s.get("input"))
+                .map(summarize_tool_input_value)
+                .unwrap_or_default();
+            let output = state
+                .and_then(|s| s.get("output").or_else(|| s.get("content")))
+                .and_then(tool_output_from_value);
+            PartView::Tool(ToolView { name, input, status, output })
+        }
+        other => {
+            log::debug!("feed: unknown history part type {other:?}, showing raw");
+            PartView::Unknown { raw: part.to_string() }
+        }
+    }
+}
+
+/// Tool output preview from a `session.tool.success`-style payload
+/// (`data.content` is a list of `{type:"text",text:…}` parts).
+fn tool_output_preview(data: &serde_json::Value) -> Option<String> {
+    data.get("content").and_then(tool_output_from_value)
+}
+
+fn tool_output_from_value(v: &serde_json::Value) -> Option<String> {
+    // Generous preview cap: long enough that real command output is readable
+    // in full, small enough that a pathological tool result cannot bloat the
+    // QML snapshot (the complete output stays on the server / desktop UI).
+    const LIMIT: usize = 2000;
+    let mut text = String::new();
+    if let Some(items) = v.as_array() {
+        for item in items {
+            if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(t);
+            }
+        }
+    } else if let Some(s) = v.get("text").and_then(|t| t.as_str()) {
+        text.push_str(s);
+    } else if let Some(s) = v.as_str() {
+        text.push_str(s);
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.chars().count() > LIMIT {
+        let cut: String = text.chars().take(LIMIT).collect();
+        text = format!("{cut}…");
+    }
+    Some(text)
+}
+
+/// Summarize a tool input given as a raw JSON string (from
+/// `session.tool.input.ended` `data.text`).
+pub fn summarize_tool_input(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(v) => summarize_tool_input_value(&v),
+        Err(_) => truncate(raw.trim(), 300),
+    }
+}
+
+/// Summarize a tool input object: pick the most meaningful field, fall back
+/// to the first string value, then to truncated raw JSON.
+fn summarize_tool_input_value(v: &serde_json::Value) -> String {
+    const LIMIT: usize = 300;
+    const FIELDS: [&str; 8] = [
+        "command", "filePath", "path", "pattern", "query", "url", "description", "prompt",
+    ];
+    if let Some(obj) = v.as_object() {
+        for field in FIELDS {
+            if let Some(s) = obj.get(field).and_then(|f| f.as_str()) {
+                if !s.trim().is_empty() {
+                    return truncate(s.trim(), LIMIT);
+                }
+            }
+        }
+        for value in obj.values() {
+            if let Some(s) = value.as_str() {
+                if !s.trim().is_empty() {
+                    return truncate(s.trim(), LIMIT);
+                }
+            }
+        }
+    }
+    if let Some(s) = v.as_str() {
+        return truncate(s.trim(), LIMIT);
+    }
+    truncate(&v.to_string(), LIMIT)
+}
+
+fn truncate(s: &str, limit: usize) -> String {
+    if s.chars().count() <= limit {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(limit).collect();
+    format!("{cut}…")
+}
+
+/// Server error payload (`data.error` = `{name, data:{message, …}}`) →
+/// a one-line human message.
+fn human_error(data: &serde_json::Value) -> String {
+    let err = data.get("error").unwrap_or(data);
+    let name = err.get("name").and_then(|v| v.as_str()).unwrap_or("Error");
+    let message = err
+        .pointer("/data/message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if message.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}: {message}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ev(kind: &str, data: serde_json::Value) -> EventEnvelope {
+        serde_json::from_value(json!({
+            "id": "evt_1", "created": 1000, "type": kind, "data": data
+        }))
+        .unwrap()
+    }
+
+    fn text_delta(mid: &str, ord: u32, delta: &str) -> EventEnvelope {
+        ev("session.text.delta", json!({"sessionID": "ses_1", "assistantMessageID": mid, "ordinal": ord, "delta": delta}))
+    }
+
+    #[test]
+    fn streams_text_and_reasoning_live() {
+        let mut st = FeedState::new();
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "model": {"id": "m", "providerID": "p"}})));
+        assert!(st.feed.busy);
+
+        st.apply(&ev("session.reasoning.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 0})));
+        st.apply(&ev("session.reasoning.delta", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 0, "delta": "thinking..."})));
+        st.apply(&ev("session.reasoning.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 0, "text": "thinking..."})));
+
+        st.apply(&text_delta("msg_1", 0, "Hello"));
+        st.apply(&text_delta("msg_1", 0, ", world"));
+        st.apply(&ev("session.text.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 0, "text": "Hello, world"})));
+
+        assert_eq!(st.feed.messages.len(), 1);
+        let m = &st.feed.messages[0];
+        assert_eq!(m.id, "msg_1");
+        assert!(m.live);
+        assert_eq!(m.model.as_deref(), Some("p/m"));
+        assert_eq!(m.parts.len(), 2);
+        match &m.parts[0] {
+            PartView::Reasoning { text } => assert_eq!(text, "thinking..."),
+            other => panic!("expected reasoning, got {other:?}"),
+        }
+        match &m.parts[1] {
+            PartView::Text { text } => assert_eq!(text, "Hello, world"),
+            other => panic!("expected text, got {other:?}"),
+        }
+
+        // A non-tool finish ends the turn.
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "finish": "stop"})));
+        assert!(!st.feed.busy);
+        assert!(!st.feed.messages[0].live);
+    }
+
+    #[test]
+    fn tool_steps_keep_the_session_busy() {
+        let mut st = FeedState::new();
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1"})));
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "finish": "tool-calls"})));
+        assert!(st.feed.busy, "tool-calls finish must keep busy until the next step ends");
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "finish": "stop"})));
+        assert!(!st.feed.busy);
+    }
+
+    #[test]
+    fn tool_lifecycle_renders_one_row() {
+        let mut st = FeedState::new();
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1"})));
+        st.apply(&ev("session.tool.input.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "id": "call_1", "name": "shell"})));
+        st.apply(&ev("session.tool.input.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "id": "call_1", "text": "{\"command\":\"ls -la\"}"})));
+        st.apply(&ev("session.tool.success", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "id": "call_1", "content": [{"type": "text", "text": "total 0"}]})));
+
+        assert_eq!(st.feed.messages.len(), 1);
+        match &st.feed.messages[0].parts[0] {
+            PartView::Tool(t) => {
+                assert_eq!(t.name, "shell");
+                assert_eq!(t.input, "ls -la");
+                assert_eq!(t.status, ToolStatus::Success);
+                assert_eq!(t.output.as_deref(), Some("total 0"));
+            }
+            other => panic!("expected tool, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_event_types_are_counted_not_dropped() {
+        let mut st = FeedState::new();
+        let ev = ev("session.some.future.event", json!({}));
+        let unknown = st.apply(&ev);
+        assert_eq!(unknown, Some("session.some.future.event"));
+        assert_eq!(st.feed.unknown_events, 1);
+    }
+
+    #[test]
+    fn error_event_sets_note_and_clears_busy() {
+        let mut st = FeedState::new();
+        st.feed.busy = true;
+        st.apply(&ev("session.error", json!({"sessionID": "ses_1", "error": {"name": "APIError", "data": {"message": "rate limited"}}})));
+        assert!(!st.feed.busy);
+        assert_eq!(st.feed.note.as_deref(), Some("APIError: rate limited"));
+    }
+
+    #[test]
+    fn history_maps_user_and_assistant_messages() {
+        let mut st = FeedState::new();
+        let messages: Vec<Message> = vec![
+            serde_json::from_value(json!({
+                "id": "msg_u", "type": "user", "time": {"created": 1}, "text": "do the thing"
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "msg_a", "type": "assistant", "time": {"created": 2},
+                "model": {"id": "m", "providerID": "p"},
+                "content": [
+                    {"type": "reasoning", "text": "hmm"},
+                    {"type": "text", "text": "done"},
+                    {"type": "tool", "id": "c1", "name": "read", "state": {"status": "completed", "input": {"filePath": "/x/y.rs"}}},
+                    {"type": "something.new", "whatever": 1}
+                ]
+            }))
+            .unwrap(),
+        ];
+        st.load_history(&messages);
+        assert_eq!(st.feed.messages.len(), 2);
+        assert_eq!(st.feed.messages[0].role, Role::User);
+        match &st.feed.messages[0].parts[0] {
+            PartView::Text { text } => assert_eq!(text, "do the thing"),
+            other => panic!("{other:?}"),
+        }
+        let a = &st.feed.messages[1];
+        assert_eq!(a.parts.len(), 4);
+        assert!(!a.live);
+        match &a.parts[2] {
+            PartView::Tool(t) => {
+                assert_eq!(t.name, "read");
+                assert_eq!(t.input, "/x/y.rs");
+                assert_eq!(t.status, ToolStatus::Success);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(a.parts[3], PartView::Unknown { .. }));
+    }
+
+    #[test]
+    fn input_summaries_pick_the_meaningful_field() {
+        assert_eq!(summarize_tool_input(r#"{"command":"grep -r foo ."}"#), "grep -r foo .");
+        assert_eq!(summarize_tool_input(r#"{"filePath":"/a/b.txt","offset":3}"#), "/a/b.txt");
+        assert_eq!(summarize_tool_input("not json at all"), "not json at all");
+        let long = summarize_tool_input(&format!("{{\"command\":\"{}\"}}", "x".repeat(400)));
+        assert!(long.chars().count() <= 301, "summary must be truncated: {long}");
+    }
+
+    #[test]
+    fn dialog_events_are_known_and_lists_serialize() {
+        let mut st = FeedState::new();
+        for kind in [
+            "permission.asked",
+            "permission.replied",
+            "form.created",
+            "form.replied",
+            "form.cancelled",
+        ] {
+            assert_eq!(
+                st.apply(&ev(kind, serde_json::json!({"sessionID": "ses_1"}))),
+                None,
+                "{kind} must be a known event"
+            );
+        }
+        assert_eq!(st.feed.unknown_events, 0);
+
+        st.set_dialogs(
+            vec![serde_json::json!({"id": "per_1", "action": "bash", "resources": ["ls"]})],
+            vec![serde_json::json!({"id": "frm_1", "title": "Q", "fields": []})],
+        );
+        let v = serde_json::to_value(&st.feed).unwrap();
+        assert_eq!(v["permissions"][0]["id"], "per_1");
+        assert_eq!(v["permissions"][0]["action"], "bash");
+        assert_eq!(v["forms"][0]["title"], "Q");
+    }
+
+    #[test]
+    fn tool_output_preview_allows_long_output() {
+        let data = serde_json::json!({"content": [{"type": "text", "text": "o".repeat(2500)}]});
+        let out = tool_output_preview(&data).unwrap();
+        // 2000 chars + ellipsis — long enough to be readable, capped for QML.
+        assert_eq!(out.chars().count(), 2001);
+        assert!(out.ends_with('…'));
+    }
+
+    #[test]
+    fn feed_serializes_for_qml() {
+        let mut st = FeedState::new();
+        st.apply(&text_delta("msg_1", 0, "hi"));
+        let v = serde_json::to_value(&st.feed).unwrap();
+        assert_eq!(v["messages"][0]["parts"][0]["kind"], "text");
+        assert_eq!(v["messages"][0]["parts"][0]["text"], "hi");
+    }
+}

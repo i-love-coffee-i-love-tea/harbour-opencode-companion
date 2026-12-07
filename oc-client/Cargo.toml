@@ -1,0 +1,16 @@
+[package]
+name = "oc-client"
+version = "0.1.0"
+edition = "2021"
+description = "opencode server protocol client for the harbour-opencode Sailfish app (pure Rust, host-testable)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "=1.35.1", features = ["rt", "macros", "time", "sync", "rt-multi-thread"] }

@@ -1,0 +1,221 @@
+//! The QML ↔ worker bridge.
+//!
+//! Threading model (deliberately boring):
+//! - The QML main thread owns [`AppBridge`] (a `QObject`).
+//! - A worker thread owns all IO (tokio runtime, HTTP, SSE).
+//! - QML → worker: [`Cmd`]s pushed into a shared queue, drained by the worker.
+//! - Worker → QML: JSON snapshots in [`Shared`], bumped version counters.
+//!   Qt signals are never emitted from foreign threads; QML polls
+//!   `bridge.status_json()` on a timer and pulls the payloads when a version
+//!   changed.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+// Glob import: the QObject derive expands to references to the crate's
+// exported macros (qt_base_class!, qt_method!, …) and helpers (MO, …),
+// which must be in scope at the use site.
+use qmetaobject::*;
+
+/// One request from the QML thread to the worker.
+#[derive(Debug, Clone)]
+pub enum Cmd {
+    Connect {
+        url: String,
+        username: String,
+        password: String,
+    },
+    Disconnect,
+    RefreshSessions,
+    OpenSession {
+        id: String,
+    },
+    CloseSession,
+    SendPrompt {
+        text: String,
+    },
+    Interrupt,
+    /// Answer a pending permission request (`decision`: once|always|reject;
+    /// empty `message` = no note attached).
+    ReplyPermission {
+        request_id: String,
+        decision: String,
+        message: String,
+    },
+    /// Answer a pending form; `answer_json` is a JSON object mapping field
+    /// keys to values (string / number / boolean / array of string).
+    ReplyForm {
+        form_id: String,
+        answer_json: String,
+    },
+    /// Cancel (dismiss) a pending form.
+    CancelForm {
+        form_id: String,
+    },
+    /// Sent by `main` after the QML event loop ends; exits the worker loop.
+    Shutdown,
+}
+
+/// State written by the worker, read by the QML thread. All payloads are
+/// pre-serialized JSON strings; `*_version` counters let QML skip parsing
+/// unchanged data.
+#[derive(Default)]
+pub struct Shared {
+    /// `disconnected` | `connecting` | `connected` | `error`
+    pub connection: String,
+    /// Human detail: server version when connected, error message otherwise.
+    pub detail: String,
+    /// Id of the session currently open in the chat (empty = none).
+    pub current: String,
+    pub current_title: String,
+    pub busy: bool,
+    pub sessions_version: u64,
+    pub feed_version: u64,
+    pub sessions_json: String,
+    pub feed_json: String,
+}
+
+/// The QObject exposed to QML as the `bridge` context property.
+#[derive(Default, QObject)]
+pub struct AppBridge {
+    base: qt_base_class!(trait QObject),
+    commands: Arc<Mutex<Vec<Cmd>>>,
+    shared: Arc<Mutex<Shared>>,
+    /// Set on the first bridge call from QML — proves the UI loaded and is
+    /// polling (diagnostic for the white-screen saga; QML's own console.log
+    /// goes to the journal, unreadable for defaultuser).
+    qml_hello: AtomicBool,
+
+    // ---- QML-invokable ---------------------------------------------------
+
+    /// Ask the worker to connect (and remember the settings on success).
+    connect_server: qt_method!(fn connect_server(&self, url: QString, username: QString, password: QString) {
+        self.push(Cmd::Connect {
+            url: url.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+        });
+    }),
+
+    disconnect_server: qt_method!(fn disconnect_server(&self) {
+        self.push(Cmd::Disconnect);
+    }),
+
+    refresh_sessions: qt_method!(fn refresh_sessions(&self) {
+        self.push(Cmd::RefreshSessions);
+    }),
+
+    open_session: qt_method!(fn open_session(&self, id: QString) {
+        self.push(Cmd::OpenSession { id: id.to_string() });
+    }),
+
+    close_session: qt_method!(fn close_session(&self) {
+        self.push(Cmd::CloseSession);
+    }),
+
+    send_prompt: qt_method!(fn send_prompt(&self, text: QString) {
+        self.push(Cmd::SendPrompt { text: text.to_string() });
+    }),
+
+    interrupt: qt_method!(fn interrupt(&self) {
+        self.push(Cmd::Interrupt);
+    }),
+
+    /// Answer a pending permission request. `decision` is one of
+    /// `once` | `always` | `reject`; `message` may be empty.
+    reply_permission: qt_method!(fn reply_permission(&self, request_id: QString, decision: QString, message: QString) {
+        self.push(Cmd::ReplyPermission {
+            request_id: request_id.to_string(),
+            decision: decision.to_string(),
+            message: message.to_string(),
+        });
+    }),
+
+    /// Answer a pending form. `answer_json` is a JSON object of
+    /// field-key → value (validated server-side).
+    reply_form: qt_method!(fn reply_form(&self, form_id: QString, answer_json: QString) {
+        self.push(Cmd::ReplyForm {
+            form_id: form_id.to_string(),
+            answer_json: answer_json.to_string(),
+        });
+    }),
+
+    /// Cancel a pending form.
+    cancel_form: qt_method!(fn cancel_form(&self, form_id: QString) {
+        self.push(Cmd::CancelForm { form_id: form_id.to_string() });
+    }),
+
+    /// Small JSON snapshot polled by QML:
+    /// `{connection, detail, current, currentTitle, busy, sessionsVersion, feedVersion}`
+    status_json: qt_method!(fn status_json(&self) -> QString {
+        if !self.qml_hello.swap(true, Ordering::Relaxed) {
+            log::info!("qml is alive: first status_json() call from the UI");
+        }
+        let guard = match self.shared.lock() {
+            Ok(g) => g,
+            Err(_) => return QString::from("{\"connection\":\"error\"}"),
+        };
+        let json = serde_json::json!({
+            "connection": guard.connection.clone(),
+            "detail": guard.detail.clone(),
+            "current": guard.current.clone(),
+            "currentTitle": guard.current_title.clone(),
+            "busy": guard.busy,
+            "sessionsVersion": guard.sessions_version,
+            "feedVersion": guard.feed_version,
+        });
+        QString::from(json.to_string().as_str())
+    }),
+
+    /// Full session list JSON (fetch when `sessionsVersion` changed).
+    sessions_json: qt_method!(fn sessions_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.sessions_json.as_str()),
+            Err(_) => QString::from("[]"),
+        }
+    }),
+
+    /// Full feed JSON of the current session (fetch when `feedVersion` changed).
+    feed_json: qt_method!(fn feed_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.feed_json.as_str()),
+            Err(_) => QString::from("{\"messages\":[]}"),
+        }
+    }),
+
+    /// Diagnostic: QML pages call this from `Component.onCompleted` so the
+    /// stderr log shows exactly which page loaded.
+    diag: qt_method!(fn diag(&self, msg: QString) {
+        log::info!("qml: {}", msg.to_string());
+    }),
+}
+
+impl AppBridge {
+    /// Startup auto-connect (the `qt_method!` invokables are private; this
+    /// is the pub entry point for the Rust side).
+    pub fn connect(&self, url: &str, username: &str, password: &str) {
+        self.push(Cmd::Connect {
+            url: url.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+        });
+    }
+
+    /// Clones of the queues, handed to the worker thread before the bridge is
+    /// pinned for QML.
+    pub fn queues(&self) -> (Arc<Mutex<Vec<Cmd>>>, Arc<Mutex<Shared>>) {
+        (self.commands.clone(), self.shared.clone())
+    }
+
+    /// Ask the worker to exit its loop. Called after the QML event loop
+    /// ends; without this the worker thread runs forever and `join()` hangs.
+    pub fn shutdown(&self) {
+        self.push(Cmd::Shutdown);
+    }
+
+    fn push(&self, cmd: Cmd) {
+        if let Ok(mut q) = self.commands.lock() {
+            q.push(cmd);
+        }
+    }
+}
