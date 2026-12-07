@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>harbour-opencode-companion</id>
+  <name>OpenCode Companion</name>
+  <summary>OpenCode companion for Sailfish OS</summary>
+  <description>
+    <p>
+      OpenCode Companion connects to an opencode server running on your
+      computer (opencode serve) and lets you watch the agent work as it
+      works — and talk to it from the phone. The opencode engine always
+      runs on your machine; the phone is a thin monitor and chat client.
+    </p>
+    <p>Features include:</p>
+    <ul>
+      <li>Live session list, updated over server-sent events</li>
+      <li>Chat view with streamed text, reasoning and tool calls</li>
+      <li>Compact activity groups: tool calls and thoughts collapse into
+        one summary row you can expand</li>
+      <li>Edit diffs, monospace tool output with horizontal scrolling</li>
+      <li>Send prompts, answer question forms and approve permissions
+        from the phone</li>
+      <li>Token/cost readout and context-window usage per session</li>
+      <li>Processes view: running subagents, tap to open their session</li>
+    </ul>
+    <p>
+      The server address and password are entered once in the app and
+      stored locally with mode 0600. The connection stays on your LAN.
+    </p>
+  </description>
+  <launchable type="desktop-id">harbour-opencode-companion.desktop</launchable>
+  <url type="homepage">https://github.com/gobuki/harbour-opencode-companion</url>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="org.gobuki">
+    <name>gobuki</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-07">
+      <description>
+        <p>Initial release of OpenCode Companion for Sailfish OS.</p>
+        <ul>
+          <li>Live sessions and chat over SSE</li>
+          <li>Reasoning, tool calls, edit diffs and process views</li>
+          <li>Prompt sending, forms and permission dialogs</li>
+          <li>TPS and context-window usage readouts</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

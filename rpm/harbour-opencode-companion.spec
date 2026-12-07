@@ -90,6 +90,10 @@ EOF
 mkdir -p %{buildroot}%{_sysconfdir}/sailjail/permissions
 install -m 644 %{_sourcedir}/%{name}.profile %{buildroot}%{_sysconfdir}/sailjail/permissions/
 
+# AppStream metadata (OpenRepos/Harbour store metadata).
+mkdir -p %{buildroot}%{_datadir}/metainfo
+install -m 644 %{_sourcedir}/%{name}.appdata.xml %{buildroot}%{_datadir}/metainfo/%{name}.metainfo.xml
+
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/86x86/apps
 install -m 644 %{_sourcedir}/icons/86x86/%{name}.png %{buildroot}%{_datadir}/icons/hicolor/86x86/apps/%{name}.png
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/108x108/apps
@@ -105,6 +109,7 @@ install -m 644 %{_sourcedir}/icons/172x172/%{name}.png %{buildroot}%{_datadir}/i
 %{_datadir}/%{name}/qml
 %{_datadir}/applications/%{name}.desktop
 %config %{_sysconfdir}/sailjail/permissions/%{name}.profile
+%{_datadir}/metainfo/%{name}.metainfo.xml
 %{_datadir}/icons/hicolor/86x86/apps/%{name}.png
 %{_datadir}/icons/hicolor/108x108/apps/%{name}.png
 %{_datadir}/icons/hicolor/128x128/apps/%{name}.png

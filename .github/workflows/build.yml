@@ -22,10 +22,12 @@ jobs:
         run: |
           CARGO_VERSION=$(grep '^version' harbour-opencode-companion/Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
           SPEC_VERSION=$(grep '^Version:' rpm/harbour-opencode-companion.spec | awk '{print $2}')
+          APPDATA_VERSION=$(grep -oP '<release\s+version="\K[^"]+' rpm/harbour-opencode-companion.appdata.xml | head -1)
           echo "App version: $CARGO_VERSION"
           echo "Spec version: $SPEC_VERSION"
-          if [ "$CARGO_VERSION" != "$SPEC_VERSION" ]; then
-            echo "ERROR: Version mismatch! Cargo=$CARGO_VERSION, Spec=$SPEC_VERSION"
+          echo "AppData version: $APPDATA_VERSION"
+          if [ "$CARGO_VERSION" != "$SPEC_VERSION" ] || [ "$CARGO_VERSION" != "$APPDATA_VERSION" ]; then
+            echo "ERROR: Version mismatch! Cargo=$CARGO_VERSION, Spec=$SPEC_VERSION, AppData=$APPDATA_VERSION"
             exit 1
           fi
 
