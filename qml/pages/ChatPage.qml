@@ -1070,11 +1070,12 @@ Page {
 
             // Native Sailfish send arrow (icon-m-send), same idiom as the
             // notesplus prompt bar; while the agent works the button
-            // becomes the interrupt control (clear icon).
+            // becomes the interrupt control (stop icon — icon-m-clear
+            // reads as "clear the field", not "stop").
             IconButton {
                 id: sendBtn
                 anchors.verticalCenter: parent.verticalCenter
-                icon.source: page.feed.busy ? "image://theme/icon-m-clear" : "image://theme/icon-m-send"
+                icon.source: page.feed.busy ? "image://theme/icon-m-stop" : "image://theme/icon-m-send"
                 icon.width: Theme.iconSizeSmall
                 icon.height: Theme.iconSizeSmall
                 width: Theme.itemSizeExtraSmall
