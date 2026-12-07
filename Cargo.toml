@@ -1,5 +1,5 @@
 [workspace]
-members = ["oc-client", "harbour-opencode", "vendor/sailors"]
+members = ["oc-client", "harbour-opencode-companion", "vendor/sailors"]
 resolver = "2"
 
 # Dependency versions are pinned to crates that compile with the Sailfish OS

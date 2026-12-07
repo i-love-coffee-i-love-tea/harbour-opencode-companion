@@ -1,5 +1,5 @@
 [package]
-name = "harbour-opencode"
+name = "harbour-opencode-companion"
 version = "0.1.0"
 edition = "2021"
 description = "Native Sailfish OS client for a remote opencode server"
@@ -21,4 +21,4 @@ cpp = "0.5"
 cpp_build = "0.5"
 
 [package.metadata.sailfish]
-# sfdk/merSDK hints live in rpm/harbour-opencode.spec
+# sfdk/merSDK hints live in rpm/harbour-opencode-companion.spec

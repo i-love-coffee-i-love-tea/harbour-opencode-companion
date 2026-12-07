@@ -51,7 +51,7 @@ jobs:
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: harbour-opencode-${{ matrix.arch }}-rpm
+          name: harbour-opencode-companion-${{ matrix.arch }}-rpm
           path: ./rpms/*.rpm
           if-no-files-found: error
 
@@ -94,7 +94,7 @@ jobs:
             echo "Creating release for tag: $TAG"
             gh release create "$TAG" \
               --repo "${{ github.repository }}" \
-              --title "harbour-opencode $TAG" \
+              --title "OpenCode Companion $TAG" \
               --generate-notes \
               *.rpm \
               sha256sums.txt
@@ -152,7 +152,7 @@ jobs:
               --xvfb \
               --webdriver chrome \
               upload-rpm \
-                --appname harbour-opencode \
+                --appname harbour-opencode-companion \
                 --platform SailfishOS \
                 --category Applications \
                 "$RPM" || echo "::warning ::Failed to upload $(basename "$RPM"), continuing"

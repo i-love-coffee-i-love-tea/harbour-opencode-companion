@@ -1,5 +1,5 @@
 //! `oc-client` — the opencode server protocol client used by the
-//! harbour-opencode Sailfish app.
+//! harbour-opencode-companion Sailfish app.
 //!
 //! Pure Rust, no Qt: everything except [`client`] (HTTP/SSE IO) is unit
 //! testable on a host. The Sailfish binary crate owns the Qt bridge and the

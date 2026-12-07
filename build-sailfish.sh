@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build harbour-opencode for Sailfish OS (aarch64) on the dev machine.
+# Build harbour-opencode-companion for Sailfish OS (aarch64) on the dev machine.
 #
 # The Sailfish SDK lives on the remote dev machine (SSH alias `laptop`), so
 # this script syncs the project there, runs `sfdk build`, and copies the
@@ -37,7 +37,7 @@ cd ~/SailfishWorkspace-opencode
 
 # sfdk reads the spec and target from .sfdk/
 mkdir -p .sfdk
-cp rpm/harbour-opencode.spec .sfdk/spec
+cp rpm/harbour-opencode-companion.spec .sfdk/spec
 echo "SailfishOS-5.1.0.11-aarch64.default" > .sfdk/target
 
 # Clear stale SDK engine locks if no active build is running

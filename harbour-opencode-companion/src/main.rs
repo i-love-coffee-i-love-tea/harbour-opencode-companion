@@ -1,6 +1,6 @@
 // The cpp! macro expands deeply; same limit the vendored sailors uses.
 #![recursion_limit = "512"]
-//! harbour-opencode — native Sailfish OS client for a remote opencode server.
+//! harbour-opencode-companion — native Sailfish OS client for a remote opencode server.
 //!
 //! Bootstrap order (deliberate): register the QML type, create the bridge and
 //! hand its queues to the worker thread, THEN create the Qt application. The
@@ -20,10 +20,10 @@ mod worker;
 
 use bridge::AppBridge;
 
-const APP_NAME: &str = "harbour-opencode";
+const APP_NAME: &str = "harbour-opencode-companion";
 /// Relative to the app's install root (`SailfishApp::pathTo`), which the RPM
 /// spec puts QML under.
-const MAIN_QML: &str = "qml/harbour-opencode.qml";
+const MAIN_QML: &str = "qml/harbour-opencode-companion.qml";
 
 fn init_logging() {
     // stderr; the launcher/sfdk environment captures it (journalctl / syslog).
@@ -39,8 +39,8 @@ fn init_logging() {
 /// to the journal, which `defaultuser` cannot read. This installs a Qt
 /// message handler that appends every message to `qtlog.txt` next to
 /// `settings.json` — reachable over SSH in both launch modes (a direct SSH
-/// launch writes under `~/.config/harbour-opencode/`; a sailjail launch under
-/// the app's private home, `~/.local/share/harbour-opencode/...`).
+/// launch writes under `~/.config/harbour-opencode-companion/`; a sailjail launch under
+/// the app's private home, `~/.local/share/harbour-opencode-companion/...`).
 ///
 /// cpp_build emits brace-only `cpp!` blocks at file scope (the pattern the
 /// vendored sailors uses for its Qt includes) and captured blocks as function
@@ -109,7 +109,7 @@ fn install_qt_file_logger() {
 
 fn main() {
     init_logging();
-    log::info!("harbour-opencode starting");
+    log::info!("harbour-opencode-companion starting");
 
     // Capture Qt/QML messages from the very start; installed again after the
     // QApplication is built, in case Sailfish's Qt swaps in its own (journal)

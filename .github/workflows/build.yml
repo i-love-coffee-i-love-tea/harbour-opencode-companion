@@ -20,8 +20,8 @@ jobs:
 
       - name: Check version consistency
         run: |
-          CARGO_VERSION=$(grep '^version' harbour-opencode/Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
-          SPEC_VERSION=$(grep '^Version:' rpm/harbour-opencode.spec | awk '{print $2}')
+          CARGO_VERSION=$(grep '^version' harbour-opencode-companion/Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+          SPEC_VERSION=$(grep '^Version:' rpm/harbour-opencode-companion.spec | awk '{print $2}')
           echo "App version: $CARGO_VERSION"
           echo "Spec version: $SPEC_VERSION"
           if [ "$CARGO_VERSION" != "$SPEC_VERSION" ]; then
@@ -67,6 +67,6 @@ jobs:
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: harbour-opencode-${{ matrix.arch }}-rpm
+          name: harbour-opencode-companion-${{ matrix.arch }}-rpm
           path: ./rpms/*.rpm
           if-no-files-found: error

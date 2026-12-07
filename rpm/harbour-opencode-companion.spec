@@ -1,12 +1,15 @@
-Name:       harbour-opencode
-Summary:    OpenCode client for Sailfish OS
+Name:       harbour-opencode-companion
+Summary:    OpenCode companion for Sailfish OS
 Version:    0.1.0
 Release:    1
 Group:      Applications
 License:    MIT
-URL:        https://github.com/gobuki/harbour-opencode
+URL:        https://github.com/gobuki/harbour-opencode-companion
 Source0:    %{name}-%{version}.tar.bz2
 Requires:   sailfishsilica-qt5
+
+# Renamed package: replacing the old harbour-opencode install removes it.
+Obsoletes:  harbour-opencode <= 0.1.0-1
 BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
@@ -22,7 +25,7 @@ BuildRequires:  patchelf
 %define __requires_exclude ^libQt5Widgets.*$
 
 %description
-harbour-opencode is a native Sailfish OS client for the opencode server
+harbour-opencode-companion is a native Sailfish OS client for the opencode server
 (`opencode serve`). It shows your sessions and lets you watch the agent
 work live — text, reasoning and tool calls stream in over SSE — and send
 prompts from the phone. The opencode engine always runs on your computer;
@@ -48,17 +51,17 @@ rustc --version
 cargo --version
 
 export CARGO_BUILD_JOBS=4
-cargo build --release --locked -p harbour-opencode -j 4
+cargo build --release --locked -p harbour-opencode-companion -j 4
 
 %install
 rm -rf %{buildroot}
 mkdir -p %{buildroot}%{_bindir}
 
 # Find the binary — cargo puts it in target/<triple>/release/ when cross-compiling
-BINARY=$(find target -name harbour-opencode -type f -path "*/release/harbour-opencode" | head -1)
+BINARY=$(find target -name harbour-opencode-companion -type f -path "*/release/harbour-opencode-companion" | head -1)
 if [ -z "$BINARY" ]; then
-  echo "ERROR: harbour-opencode binary not found in target/"
-  find target -name harbour-opencode -type f
+  echo "ERROR: harbour-opencode-companion binary not found in target/"
+  find target -name harbour-opencode-companion -type f
   exit 1
 fi
 install -m 755 "$BINARY" %{buildroot}%{_bindir}/%{name}
@@ -76,12 +79,12 @@ Type=Application
 X-Nemo-Application-Type=silica-qt5
 Icon=%{name}
 Exec=%{name}
-Name=OpenCode Client
+Name=OpenCode Companion
 
 [X-Sailjail]
 Permissions=Internet
 OrganizationName=org.gobuki
-ApplicationName=harbour-opencode
+ApplicationName=harbour-opencode-companion
 EOF
 
 mkdir -p %{buildroot}%{_sysconfdir}/sailjail/permissions

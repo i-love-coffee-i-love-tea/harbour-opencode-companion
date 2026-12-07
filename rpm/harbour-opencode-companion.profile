@@ -1,4 +1,4 @@
-# Firejail profile for /usr/bin/harbour-opencode
+# Firejail profile for /usr/bin/harbour-opencode-companion
 
 ### PERMISSIONS
 include /etc/sailjail/permissions/Internet.permission

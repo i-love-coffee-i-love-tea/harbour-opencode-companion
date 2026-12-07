@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "settings.json";
-const CONFIG_DIR: &str = "harbour-opencode";
+const CONFIG_DIR: &str = "harbour-opencode-companion";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Settings {

@@ -7,12 +7,12 @@
 #
 # Examples:
 #   ./deploy-sailfish.sh
-#   ./deploy-sailfish.sh rpms/harbour-opencode-0.1.0-1.aarch64.rpm phone-wifi
+#   ./deploy-sailfish.sh rpms/harbour-opencode-companion-0.1.0-1.aarch64.rpm phone-wifi
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="harbour-opencode"
+APP_NAME="harbour-opencode-companion"
 
 RPM_PATH="$1"
 TARGET_HOST="$2"

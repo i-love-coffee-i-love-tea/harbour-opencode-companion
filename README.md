@@ -1,4 +1,4 @@
-# harbour-opencode
+# harbour-opencode-companion
 
 Native Sailfish OS client for the [opencode](https://opencode.ai) server.
 The opencode engine always runs on your computer (`opencode serve`); the
@@ -22,8 +22,8 @@ Cargo workspace
 │   ├── sse.rs          incremental SSE framing parser
 │   ├── feed.rs         event → view state machine (the chat feed)
 │   ├── client.rs       HTTP + SSE client (reqwest, Basic auth)
-│   └── settings.rs     ~/.config/harbour-opencode/settings.json, mode 0600
-├── harbour-opencode/   the Sailfish binary
+│   └── settings.rs     ~/.config/harbour-opencode-companion/settings.json, mode 0600
+├── harbour-opencode-companion/   the Sailfish binary
 │   ├── bridge.rs       QObject exposed to QML as the `bridge` context property
 │   ├── worker.rs       tokio worker thread: SSE loop, commands, feed state
 │   └── main.rs         sailors/QmlApp bootstrap
@@ -41,7 +41,7 @@ The Sailjail sandbox stays **enabled** with `Permissions=Internet` only.
 
 ## Security notes
 
-- The server password is stored in `~/.config/harbour-opencode/settings.json`
+- The server password is stored in `~/.config/harbour-opencode-companion/settings.json`
   with mode `0600` (directory `0700`) and is never logged or hardcoded.
 - The connection is plain HTTP on the LAN — the opencode server does not
   serve TLS itself. Do not expose it beyond your LAN.
@@ -87,7 +87,7 @@ do not bump without re-checking MSRV (the build runs `cargo build --locked`).
 ## Deploy
 
 ```sh
-./deploy-sailfish.sh [rpms/harbour-opencode-0.1.0-1.aarch64.rpm] [phone-wifi]
+./deploy-sailfish.sh [rpms/harbour-opencode-companion-0.1.0-1.aarch64.rpm] [phone-wifi]
 ```
 
 Copies the RPM to the phone's Downloads and triggers the on-device install

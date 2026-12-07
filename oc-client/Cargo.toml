@@ -2,7 +2,7 @@
 name = "oc-client"
 version = "0.1.0"
 edition = "2021"
-description = "opencode server protocol client for the harbour-opencode Sailfish app (pure Rust, host-testable)"
+description = "opencode server protocol client for the harbour-opencode-companion Sailfish app (pure Rust, host-testable)"
 
 [dependencies]
 serde = { workspace = true }
