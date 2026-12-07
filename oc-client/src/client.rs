@@ -375,6 +375,13 @@ pub async fn events(client: &Client) -> Result<impl Stream<Item = Result<EventEn
     ))
 }
 
+/// Turn one SSE frame into an [`EventEnvelope`].
+///
+/// Contract exercised by the tests below: unknown event types and extra
+/// fields pass through (forward compatibility); `data` is an opaque
+/// `serde_json::Value`; anything that is not a JSON object with a `type`
+/// errors — [`events`] yields the error inline so the worker can log and
+/// skip the frame without dropping the stream.
 fn parse_envelope(frame: SseFrame) -> Result<EventEnvelope, String> {
     serde_json::from_str(&frame.data).map_err(|e| {
         let preview = truncate(&frame.data, 120);
@@ -407,9 +414,222 @@ fn truncate(s: &str, limit: usize) -> String {
 mod tests {
     use super::*;
 
+    fn frame(data: &str) -> SseFrame {
+        SseFrame {
+            data: data.to_string(),
+        }
+    }
+
+    fn envelope(json: serde_json::Value) -> Result<EventEnvelope, String> {
+        parse_envelope(frame(&json.to_string()))
+    }
+
+    // ---- urlencode ----
+
     #[test]
     fn urlencode_keeps_safe_chars() {
         assert_eq!(urlencode("ses_abc-1.2~3"), "ses_abc-1.2~3");
         assert_eq!(urlencode("a/b c"), "a%2Fb%20c");
+    }
+
+    #[test]
+    fn urlencode_escapes_base64_cursors() {
+        // The message-pagination cursor is base64 and must not reach the
+        // server raw.
+        assert_eq!(urlencode("ab+c/d=="), "ab%2Bc%2Fd%3D%3D");
+    }
+
+    // ---- truncate (backs every error preview) ----
+
+    #[test]
+    fn truncate_keeps_strings_at_or_under_limit() {
+        assert_eq!(truncate("", 5), "");
+        assert_eq!(truncate("abc", 3), "abc");
+    }
+
+    #[test]
+    fn truncate_counts_chars_not_bytes() {
+        // Error previews must never cut mid-UTF-8 character (a byte-based
+        // cut would split "ä" and produce invalid output).
+        assert_eq!(truncate("äääää", 3), "äää…");
+        assert_eq!(truncate("hello", 0), "…");
+        let t = truncate(&"x".repeat(500), 200);
+        assert_eq!(t.chars().count(), 201); // 200 kept + the ellipsis
+        assert!(t.ends_with('…'));
+    }
+
+    // ---- parse_envelope ----
+
+    #[test]
+    fn parse_envelope_full_live_frame() {
+        // Exact shape delivered by server 2.4.4, including fields the
+        // client does not model (location, durable) — they must be ignored,
+        // not rejected.
+        let e = parse_envelope(frame(concat!(
+            r#"{"id":"evt_01","created":1733600000000,"type":"session.text.delta","#,
+            r#""location":{"directory":"/home/u/proj"},"durable":{"aggregateID":"ses_1","seq":7},"#,
+            r#""data":{"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"hallo"}}"#,
+        )))
+        .unwrap();
+        assert_eq!(e.id, "evt_01");
+        assert_eq!(e.created, Some(1733600000000));
+        assert_eq!(e.kind, "session.text.delta");
+        assert_eq!(e.session_id(), Some("ses_1"));
+        assert_eq!(e.assistant_message_id(), Some("msg_1"));
+        assert_eq!(e.ordinal(), Some(0));
+        assert_eq!(e.delta(), Some("hallo"));
+        assert_eq!(e.final_text(), None);
+        assert_eq!(e.call_id(), None);
+    }
+
+    #[test]
+    fn parse_envelope_minimal_frame_gets_defaults() {
+        // A frame carrying only the discriminator: every other field falls
+        // back to its serde default and the accessors answer None instead
+        // of panicking — the worker must survive partial frames.
+        let e = parse_envelope(frame(r#"{"type":"server.connected"}"#)).unwrap();
+        assert_eq!(e.id, "");
+        assert_eq!(e.created, None);
+        assert_eq!(e.kind, "server.connected");
+        assert_eq!(e.session_id(), None);
+        assert_eq!(e.assistant_message_id(), None);
+        assert_eq!(e.delta(), None);
+        assert_eq!(e.final_text(), None);
+        assert_eq!(e.ordinal(), None);
+        assert_eq!(e.call_id(), None);
+    }
+
+    #[test]
+    fn parse_envelope_unknown_event_type_passes_through() {
+        // Forward compatibility: a future server event type still parses —
+        // the worker dispatches on `kind` and ignores what it doesn't know.
+        let e = envelope(serde_json::json!({
+            "type": "session.exotic.future.event",
+            "data": {"sessionID": "ses_1", "something": [1, 2, 3]},
+        }))
+        .unwrap();
+        assert_eq!(e.kind, "session.exotic.future.event");
+        assert_eq!(e.session_id(), Some("ses_1"));
+    }
+
+    #[test]
+    fn parse_envelope_accepts_any_data_payload() {
+        // `data` is a pass-through Value: objects, arrays, strings and null
+        // all deserialize; interpretation happens per event type downstream.
+        for payload in [
+            serde_json::json!({"sessionID": "s", "text": "final"}),
+            serde_json::json!([1, 2]),
+            serde_json::json!("just a string"),
+            serde_json::json!(null),
+        ] {
+            let e = envelope(serde_json::json!({"type": "x", "data": payload})).unwrap();
+            assert_eq!(e.kind, "x");
+        }
+    }
+
+    #[test]
+    fn parse_envelope_utf8_round_trips() {
+        // Raw UTF-8 and \u-escaped JSON (incl. a surrogate pair) must yield
+        // identical deltas — streamed text is arbitrary user/agent content.
+        let raw = parse_envelope(frame(
+            r#"{"type":"session.text.delta","data":{"delta":"äöü 🦀漢字"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(raw.delta(), Some("äöü 🦀漢字"));
+        let escaped = parse_envelope(frame(
+            r#"{"type":"session.text.delta","data":{"delta":"\u00e4\u00f6\u00fc \ud83e\udd80\u6f22\u5b57"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(escaped.delta(), raw.delta());
+    }
+
+    #[test]
+    fn parse_envelope_rejects_malformed_json_with_bounded_preview() {
+        // Bad frames are logged and skipped by the worker; the error must
+        // name the problem and carry a preview bounded at 120 chars.
+        let err = parse_envelope(frame("{not json at all")).unwrap_err();
+        assert!(err.contains("event frame not JSON"), "{err}");
+
+        let err = parse_envelope(frame(&"x".repeat(500))).unwrap_err();
+        assert!(err.contains(&"x".repeat(120)), "preview missing: {err}");
+        assert!(
+            !err.contains(&"x".repeat(121)),
+            "preview not truncated: {err}"
+        );
+        assert!(err.ends_with('…'), "preview must end with ellipsis: {err}");
+    }
+
+    #[test]
+    fn parse_envelope_rejects_non_object_frames() {
+        // Scalars, arrays and truncated JSON are not envelopes: error (and
+        // the stream continues) rather than fabricate an empty event.
+        for body in ["", "null", "42", "\"text\"", "[1,2]", "{\"type\""] {
+            assert!(
+                parse_envelope(frame(body)).is_err(),
+                "frame {body:?} must not parse as an envelope"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_envelope_requires_a_type() {
+        // `type` is the discriminator and has no default: without it the
+        // frame cannot be dispatched, so it errors instead of masquerading
+        // as some kind of event.
+        let err = parse_envelope(frame(r#"{"id":"evt_1"}"#)).unwrap_err();
+        assert!(err.contains("type"), "{err}");
+    }
+
+    #[test]
+    fn parse_envelope_hard_errors_on_wrong_scalar_types() {
+        // Modeled fields stay strict: a non-numeric `created` is a hard
+        // error (silently dropping the timestamp would hide server drift).
+        assert!(parse_envelope(frame(r#"{"type":"x","created":"abc"}"#)).is_err());
+        assert!(parse_envelope(frame(r#"{"type":"x","id":42}"#)).is_err());
+    }
+
+    #[test]
+    fn parse_envelope_data_fields_stay_lenient() {
+        // ...while wrong types *inside* the opaque `data` payload never
+        // error: the accessors answer None and the row layer copes.
+        let e = parse_envelope(frame(
+            r#"{"type":"x","data":{"ordinal":"0","delta":5,"sessionID":true}}"#,
+        ))
+        .unwrap();
+        assert_eq!(e.ordinal(), None);
+        assert_eq!(e.delta(), None);
+        assert_eq!(e.session_id(), None);
+    }
+
+    // ---- wire pipeline: the pure half of events() ----
+
+    #[test]
+    fn wire_stream_becomes_envelopes() {
+        // Raw wire bytes -> SseFrames -> envelopes, exactly what events()
+        // does per chunk: heartbeats emit nothing, a JSON payload split
+        // across two data: lines reassembles, and one bad frame yields a
+        // lone Err without poisoning its neighbours.
+        let wire = concat!(
+            ": heartbeat\n\n",
+            "data: {\"type\":\"session.idle\",\"data\":{\"sessionID\":\"ses_1\"}}\n\n",
+            ": heartbeat\n",
+            "data: {\"type\":\"session.text.delta\",\n",
+            "data: \"data\":{\"sessionID\":\"ses_1\",\"assistantMessageID\":\"msg_1\",\"ordinal\":0,\"delta\":\"done\"}}\n\n",
+            "data: not-json\n\n",
+        );
+        let frames = crate::sse::parse_all(wire.as_bytes());
+        assert_eq!(frames.len(), 3, "heartbeats and blank lines emit nothing");
+        let results: Vec<_> = frames.into_iter().map(parse_envelope).collect();
+
+        let idle = results[0].as_ref().unwrap();
+        assert_eq!(idle.kind, "session.idle");
+        assert_eq!(idle.session_id(), Some("ses_1"));
+
+        let delta = results[1].as_ref().unwrap();
+        assert_eq!(delta.kind, "session.text.delta");
+        assert_eq!(delta.delta(), Some("done"));
+        assert_eq!(delta.assistant_message_id(), Some("msg_1"));
+
+        assert!(results[2].is_err(), "the bad frame errors on its own");
     }
 }
