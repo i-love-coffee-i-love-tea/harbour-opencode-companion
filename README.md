@@ -7,6 +7,9 @@ phone is a thin monitor and chat client:
 - **Sessions** — everything the server knows, live-updated.
 - **Chat** — watch the agent work as it works: streamed text, reasoning and
   tool calls arrive over SSE; send prompts and stop runs from the phone.
+  Markdown renders rich (tables scroll horizontally when wide), and a
+  composer pill flips the session between opencode's **plan** and **build**
+  modes.
 - **Connection** — point the app at any `opencode serve` instance on your
   LAN (Basic auth, the password `opencode serve` prints at startup).
 
@@ -101,6 +104,8 @@ Verified live against opencode server 2.4.4:
 - `GET /api/session` — session list, `{data: [...]}` envelope
 - `GET /api/session/{id}/message` — history
 - `POST /api/session/{id}/prompt` — `{"text": ...}`
+- `POST /api/session/{id}/agent` — `{"agent": "plan"|"build"}` (mode switch;
+  the prompt body itself carries no agent — it is session state)
 - `POST /api/session/{id}/interrupt` — stop the running turn
 - `GET /api/event` — SSE stream (`data: {json}` frames + `: heartbeat`s)
 

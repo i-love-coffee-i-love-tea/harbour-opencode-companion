@@ -278,6 +278,26 @@ impl State {
                     }
                 }
             }
+            Cmd::SetAgent { agent } => {
+                let Some(client) = self.client.clone() else { return };
+                let Some(current) = self.current.clone() else { return };
+                match client.switch_agent(&current, &agent).await {
+                    Ok(()) => {
+                        log::info!("session {current}: agent → {agent}");
+                        // Reflect the switch immediately — the server also
+                        // emits session.agent.selected, but the feed is the
+                        // UI's source of truth and must not wait on it.
+                        self.feed.feed.agent = Some(agent);
+                        self.publish_feed(shared);
+                        self.sessions_dirty = true;
+                    }
+                    Err(e) => {
+                        log::warn!("switch agent on {current}: {e}");
+                        self.feed.feed.note = Some(format!("mode switch failed: {e}"));
+                        self.publish_feed(shared);
+                    }
+                }
+            }
             Cmd::Interrupt => {
                 let Some(client) = self.client.clone() else { return };
                 let Some(current) = self.current.clone() else { return };
@@ -561,9 +581,10 @@ impl State {
         self.publish_feed(shared);
     }
 
-    /// Fetch the session's project directory and current context-window
-    /// size. Context size = the last settled assistant call's prompt tokens
-    /// (input + cache read/write — cached tokens still occupy the window).
+    /// Fetch the session's project directory, primary agent and current
+    /// context-window size. Context size = the last settled assistant call's
+    /// prompt tokens (input + cache read/write — cached tokens still occupy
+    /// the window).
     /// It only changes when a turn completes, so this runs on session open
     /// and on `session.idle`, not per event. Errors are tolerated: the
     /// header simply shows no figure until the next attempt.
@@ -571,6 +592,7 @@ impl State {
         let Some(client) = self.client.clone() else { return };
         let Some(current) = self.current.clone() else { return };
         let mut project_dir = String::new();
+        let mut agent = None;
         let mut context_tokens = None;
         if let Ok(info) = client.session_info(&current).await {
             project_dir = info
@@ -579,6 +601,11 @@ impl State {
                 .and_then(|d| d.as_str())
                 .unwrap_or("")
                 .to_string();
+            agent = info
+                .get("agent")
+                .and_then(|a| a.as_str())
+                .filter(|a| !a.is_empty())
+                .map(str::to_string);
         }
         if let Ok(ctx) = client.context(&current).await {
             // Newest first: the last assistant call with settled tokens IS
@@ -609,7 +636,10 @@ impl State {
                 break;
             }
         }
-        self.feed.set_session_meta(project_dir, context_tokens);
+        // A session-info fetch that carries no agent must not blank the
+        // pill — the optimistic value from a mode switch stays plausible.
+        let agent = agent.or_else(|| self.feed.feed.agent.clone());
+        self.feed.set_session_meta(project_dir, context_tokens, agent);
         self.publish_feed(shared);
     }
 

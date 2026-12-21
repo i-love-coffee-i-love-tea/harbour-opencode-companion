@@ -63,6 +63,92 @@ function mdInline(s) {
     return h
 }
 
+// ---- GFM pipe tables -------------------------------------------------------
+// Chat answers are full of markdown tables; the plain renderer would show
+// the raw pipes. Qt 5.6's rich-text engine lays out <table> at its NATURAL
+// width (columns never compress), which is exactly what a table on a phone
+// needs: the ChatPage renders table segments in a horizontally scrollable
+// row (a SilicaFlickable, same idiom as code blocks).
+
+/// Does `ln` look like a table delimiter row (`| --- | :--: | ---: |`)?
+function isDelim(ln) {
+    return ln.indexOf("|") >= 0 && ln.indexOf("-") >= 0
+           && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(ln)
+}
+
+/// Split one table row on unescaped pipes; cells are trimmed. Escaped
+/// pipes (`\|`) survive as literal pipes, per GFM.
+function tableCells(ln) {
+    var ESC = "\u0000"
+    var s = ln.trim().replace(/\\\|/g, ESC)
+    if (s.charAt(0) === "|") s = s.slice(1)
+    if (s.charAt(s.length - 1) === "|") s = s.slice(0, -1)
+    var raw = s.split("|")
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+        out.push(raw[i].replace(/\u0000/g, "|").trim())
+    }
+    return out
+}
+
+/// Is `lines[i]` the header row of a pipe table? GFM demands the header and
+/// the delimiter line below it share the cell count; models constantly drop
+/// or pad the last cell, so a mismatch is tolerated — tableHtml pads short
+/// delimiter rows with "none" alignment and ignores surplus cells. A real
+/// `---` rule still can't match: isDelim requires a pipe in the line.
+function isTableStart(lines, i) {
+    if (i + 1 >= lines.length) return false
+    var h = lines[i], d = lines[i + 1]
+    if (h.indexOf("|") < 0 || d.indexOf("|") < 0) return false
+    return isDelim(d) && tableCells(h).length > 0 && tableCells(d).length > 0
+}
+
+/// Per-column alignment from the delimiter row: "left"|"center"|"right"|"none".
+function tableAligns(delim) {
+    var cells = tableCells(delim)
+    var out = []
+    for (var i = 0; i < cells.length; i++) {
+        var c = cells[i]
+        var l = c.charAt(0) === ":"
+        var r = c.charAt(c.length - 1) === ":"
+        out.push(l && r ? "center" : (r ? "right" : (l ? "left" : "none")))
+    }
+    return out
+}
+
+/// Raw table lines (header, delimiter, body) → rich-text HTML table. The
+/// header row renders bold; body rows shorter than the header pad with
+/// empty cells, longer rows drop the surplus — GFM behaviour.
+function tableHtml(lines) {
+    if (!lines || lines.length < 2) return ""
+    var header = tableCells(lines[0])
+    var aligns = tableAligns(lines[1])
+    var out = ['<table border="1" cellspacing="0" cellpadding="4">']
+    out.push("<tr>")
+    for (var c = 0; c < header.length; c++) {
+        out.push("<td><b>" + mdInline(header[c]) + "</b></td>")
+    }
+    out.push("</tr>")
+    for (var r = 2; r < lines.length; r++) {
+        var cells = tableCells(lines[r])
+        out.push("<tr>")
+        for (var c2 = 0; c2 < header.length; c2++) {
+            var a = aligns[c2] || "none"
+            var tag = a === "none" ? "<td>" : '<td align="' + a + '">'
+            out.push(tag + mdInline(cells[c2] !== undefined ? cells[c2] : "") + "</td>")
+        }
+        out.push("</tr>")
+    }
+    out.push("</table>")
+    return out.join("")
+}
+
+/// Render a whole table block — the raw markdown lines carried by the
+/// "table" segments of mdSegments — as rich-text HTML.
+function mdTableHtml(block) {
+    return tableHtml((block || "").split("\n"))
+}
+
 function mdToHtml(src) {
     if (!src) return ""
     var lines = src.split("\n")
@@ -120,6 +206,22 @@ function mdToHtml(src) {
             code.push(ln)
             continue
         }
+        // GFM pipe table → rich-text <table> (the fallback for tables
+        // inside prose that goes through this renderer directly, e.g.
+        // reasoning; chat text gets table rows instead — mdSegments).
+        if (isTableStart(lines, i)) {
+            flushPara()
+            closeList()
+            var tbl = [lines[i], lines[i + 1]]
+            i += 2
+            while (i < lines.length && lines[i].length > 0 && lines[i].indexOf("|") >= 0) {
+                tbl.push(lines[i])
+                i++
+            }
+            i--
+            out.push(tableHtml(tbl))
+            continue
+        }
         var hm = ln.match(/^(#{1,6})\s+(.*)$/)
         if (hm) {
             flushPara()
@@ -160,31 +262,47 @@ function mdToHtml(src) {
     return out.join("")
 }
 
-/// Split markdown source into alternating prose/code segments at fenced
-/// blocks. Prose segments render as wrapping rich text; code segments
-/// become horizontally scrollable monospace rows (one source line each,
-/// no re-wrap). Mirrors exactly what mdToHtml understands (``` fences).
+/// Split markdown source into alternating prose/code/table segments.
+/// Prose segments render as wrapping rich text; code segments become
+/// horizontally scrollable monospace rows (one source line each, no
+/// re-wrap); GFM pipe tables become "table" segments rendered as
+/// horizontally scrollable rich-text tables. Mirrors exactly what
+/// mdToHtml understands (``` / ~~~ fences, tables outside fences).
 function mdSegments(src) {
     if (!src) return []
     var lines = src.split("\n")
     var segs = []
     var buf = []
     var inCode = false
+
+    function flushSeg(type) {
+        var text = buf.join("\n")
+        if (text.length > 0) {
+            segs.push({ type: type, text: text })
+        }
+        buf = []
+    }
+
     for (var i = 0; i < lines.length; i++) {
         if (/^\s*(```|~~~)/.test(lines[i])) {
-            var text = buf.join("\n")
-            if (text.length > 0) {
-                segs.push({ type: inCode ? "code" : "text", text: text })
-            }
-            buf = []
+            flushSeg(inCode ? "code" : "text")
             inCode = !inCode
+            continue
+        }
+        if (!inCode && isTableStart(lines, i)) {
+            flushSeg("text")
+            var tbl = [lines[i], lines[i + 1]]
+            i += 2
+            while (i < lines.length && lines[i].length > 0 && lines[i].indexOf("|") >= 0) {
+                tbl.push(lines[i])
+                i++
+            }
+            i--
+            segs.push({ type: "table", text: tbl.join("\n") })
             continue
         }
         buf.push(lines[i])
     }
-    var tail = buf.join("\n")
-    if (tail.length > 0) {
-        segs.push({ type: inCode ? "code" : "text", text: tail })
-    }
+    flushSeg(inCode ? "code" : "text")
     return segs
 }

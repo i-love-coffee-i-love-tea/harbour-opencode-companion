@@ -34,6 +34,11 @@ pub enum Cmd {
     SendPrompt {
         text: String,
     },
+    /// Switch the session's primary agent — the plan/build mode toggle
+    /// (`agent` is a server agent name, normally "plan" or "build").
+    SetAgent {
+        agent: String,
+    },
     Interrupt,
     /// Answer a pending permission request (`decision`: once|always|reject;
     /// empty `message` = no note attached).
@@ -132,6 +137,12 @@ pub struct AppBridge {
 
     send_prompt: qt_method!(fn send_prompt(&self, text: QString) {
         self.push(Cmd::SendPrompt { text: text.to_string() });
+    }),
+
+    /// Switch the session's primary agent (plan/build mode). The current
+    /// value arrives back through the feed (`feed.agent`).
+    set_agent: qt_method!(fn set_agent(&self, agent: QString) {
+        self.push(Cmd::SetAgent { agent: agent.to_string() });
     }),
 
     interrupt: qt_method!(fn interrupt(&self) {

@@ -7,6 +7,8 @@
 //!   (`limit` is capped at 200 server-side; follow `cursor.next` — the
 //!   cursor must NOT be combined with `order`, and must be percent-encoded)
 //! - `POST /api/session/{id}/prompt`     — send a prompt (`{"text": …}`)
+//! - `POST /api/session/{id}/agent`      — switch the agent (`{"agent": …}`;
+//!   the plan/build mode switch — the prompt body carries no agent field)
 //! - `POST /api/session/{id}/interrupt`  — stop the running turn
 //! - `GET  /api/event`                   — SSE event stream
 //! - `GET  /api/session/{id}/permission` — pending permission requests
@@ -310,6 +312,17 @@ impl Client {
             let body = resp.text().await.unwrap_or_default();
             Err(format!("prompt: HTTP {status}: {}", truncate(&body, 200)))
         }
+    }
+
+    /// `POST /api/session/{id}/agent` — switch the session's primary agent
+    /// (opencode's "plan"/"build" modes). The switch applies to the session
+    /// from the next prompt on — the prompt body itself carries no agent.
+    pub async fn switch_agent(&self, session_id: &str, agent: &str) -> Result<(), String> {
+        self.post_status(
+            &format!("/api/session/{}/agent", urlencode(session_id)),
+            &serde_json::json!({"agent": agent}),
+        )
+        .await
     }
 
     /// `POST /api/session/{id}/interrupt` — stop the running turn.

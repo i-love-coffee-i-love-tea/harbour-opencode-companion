@@ -150,6 +150,11 @@ pub struct Message {
     pub agent: Option<String>,
     #[serde(default)]
     pub model: Option<ModelRef>,
+    /// `previous` of the switch-marker messages: a bare agent name on
+    /// `agent-switched`, a model object on `model-switched`. Raw — each
+    /// consumer reads the shape it expects.
+    #[serde(default)]
+    pub previous: Option<serde_json::Value>,
     #[serde(default)]
     pub content: Vec<serde_json::Value>,
     /// Token usage — assistant messages only, and only once the message has

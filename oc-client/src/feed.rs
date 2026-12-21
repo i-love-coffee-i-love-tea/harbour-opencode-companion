@@ -27,6 +27,10 @@ use crate::types::{EventEnvelope, Message, MessageTime, MessageTokens};
 pub enum Role {
     User,
     Assistant,
+    /// Server system markers from history (`agent-switched`,
+    /// `model-switched`, `synthetic`) — rendered as quiet notice lines,
+    /// never as chat bubbles.
+    System,
 }
 
 /// Lifecycle of a tool call, as reported by the server.
@@ -146,6 +150,52 @@ fn diff_from_input(v: &serde_json::Value) -> Option<Vec<DiffLine>> {
     edit_diff(old, new)
 }
 
+/// Clip to `limit` chars (chars, not bytes — history text is arbitrary
+/// UTF-8) with an ellipsis.
+fn clipped(s: &str, limit: usize) -> String {
+    if s.chars().count() <= limit {
+        return s.to_string();
+    }
+    let c: String = s.chars().take(limit).collect();
+    format!("{c}…")
+}
+
+/// Notice line for an `agent-switched` history marker.
+fn agent_switch_text(m: &Message) -> Option<String> {
+    let agent = m.agent.as_deref().filter(|a| !a.is_empty())?;
+    let prev = m
+        .previous
+        .as_ref()
+        .and_then(|p| p.as_str())
+        .filter(|p| !p.is_empty());
+    Some(match prev {
+        Some(p) => format!("agent switched: {p} → {agent}"),
+        None => format!("agent switched to {agent}"),
+    })
+}
+
+/// "provider/id" of a raw model object (the `previous` of a
+/// `model-switched` marker — kept raw, it is not a `Session.model`).
+fn fmt_model_ref(v: &serde_json::Value) -> String {
+    let id = v.get("id").and_then(|i| i.as_str()).unwrap_or("?");
+    match v.get("providerID").and_then(|p| p.as_str()).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{p}/{id}"),
+        None => id.to_string(),
+    }
+}
+
+/// Notice line for a `model-switched` history marker (its target model is
+/// the message's own `model` field).
+fn model_switch_text(m: &Message) -> Option<String> {
+    let cur = m.model.as_ref()?.to_string();
+    Some(
+        match m.previous.as_ref().filter(|p| p.is_object()) {
+            Some(p) => format!("model switched: {} → {cur}", fmt_model_ref(p)),
+            None => format!("model switched to {cur}"),
+        },
+    )
+}
+
 /// One renderable part of a message.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -153,6 +203,9 @@ pub enum PartView {
     Text { text: String },
     Reasoning { text: String },
     Tool(ToolView),
+    /// Quiet system line (agent/model switch, injected input) — dim small
+    /// text, no bubble, no markdown.
+    Notice { text: String },
     /// A part type this client does not know yet — rendered raw so nothing
     /// the server says is ever invisible.
     Unknown { raw: String },
@@ -203,6 +256,11 @@ pub struct Feed {
     /// settled assistant call's prompt (input + cache read/write). `None`
     /// until the first turn of the session has settled.
     pub context_tokens: Option<u64>,
+    /// Primary agent of the session — opencode's "plan"/"build" modes
+    /// (`Session.Info.agent`). `None` until the session info is fetched or
+    /// on servers without the field; then always the current value, kept
+    /// in sync on every `…/agent` switch.
+    pub agent: Option<String>,
 }
 
 /// Which kind of stream a live accumulator tracks.
@@ -239,6 +297,7 @@ impl Default for Feed {
             jobs: Vec::new(),
             project_dir: String::new(),
             context_tokens: None,
+            agent: None,
         }
     }
 }
@@ -250,6 +309,11 @@ impl FeedState {
 
     /// Rebuild the feed from a `GET /api/session/{id}/message` history.
     /// Called on session open and whenever a resync is needed.
+    ///
+    /// History carries more than chat: `agent-switched` / `model-switched`
+    /// markers and injected `synthetic` inputs become quiet `System` notice
+    /// lines, `idle` and other contentless markers are skipped — a message
+    /// without parts would render as an empty bubble.
     pub fn load_history(&mut self, messages: &[Message]) {
         self.feed.messages.clear();
         self.msg_index.clear();
@@ -258,19 +322,64 @@ impl FeedState {
         self.tool_names.clear();
         for m in messages {
             let mut parts = Vec::new();
-            if m.is_user() {
-                if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
-                    parts.push(PartView::Text { text: text.to_string() });
+            let role = match m.kind.as_str() {
+                "user" => {
+                    if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
+                        parts.push(PartView::Text { text: text.to_string() });
+                    }
+                    Role::User
                 }
-            } else {
-                for part in &m.content {
-                    parts.push(part_view_from_json(part));
+                "assistant" => {
+                    for part in &m.content {
+                        parts.push(part_view_from_json(part));
+                    }
+                    Role::Assistant
                 }
+                "agent-switched" | "model-switched" => {
+                    let notice = if m.kind == "agent-switched" {
+                        agent_switch_text(m)
+                    } else {
+                        model_switch_text(m)
+                    };
+                    if let Some(text) = notice {
+                        parts.push(PartView::Notice { text });
+                    }
+                    Role::System
+                }
+                "synthetic" => {
+                    // Injected harness input — the head of it, as a notice;
+                    // the full payload would drown the chat.
+                    if let Some(text) = m.text.as_deref().filter(|t| !t.trim().is_empty()) {
+                        parts.push(PartView::Notice {
+                            text: clipped(text, 400),
+                        });
+                    }
+                    Role::System
+                }
+                // shell / skill / compaction / location-switched / future
+                // types: rendered when they carry text or content at all.
+                _ => {
+                    if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
+                        parts.push(PartView::Text { text: text.to_string() });
+                    }
+                    for part in &m.content {
+                        parts.push(part_view_from_json(part));
+                    }
+                    Role::Assistant
+                }
+            };
+            if parts.is_empty() {
+                continue;
             }
             let view = MessageView {
                 id: m.id.clone(),
-                role: if m.is_user() { Role::User } else { Role::Assistant },
-                model: m.model.as_ref().map(|m| m.to_string()),
+                role,
+                // A system notice shows its own text; the model it happened
+                // to carry (the switch target) would only duplicate it.
+                model: match role {
+                    Role::System => None,
+                    _ => m.model.as_ref().map(|m| m.to_string()),
+                },
                 created: m.time.as_ref().and_then(|t| t.created),
                 tps: compute_tps(m.tokens.as_ref(), m.time.as_ref()),
                 parts,
@@ -294,10 +403,17 @@ impl FeedState {
         self.feed.jobs = jobs;
     }
 
-    /// Record the session's project directory and current context size.
-    pub fn set_session_meta(&mut self, project_dir: String, context_tokens: Option<u64>) {
+    /// Record the session's project directory, current context size and
+    /// primary agent (plan/build mode) — all read from `Session.Info`.
+    pub fn set_session_meta(
+        &mut self,
+        project_dir: String,
+        context_tokens: Option<u64>,
+        agent: Option<String>,
+    ) {
         self.feed.project_dir = project_dir;
         self.feed.context_tokens = context_tokens;
+        self.feed.agent = agent;
     }
 
     /// Stamp the generation speed onto a (live-built) message once its detail
@@ -842,6 +958,79 @@ mod tests {
         let unknown = st.apply(&ev);
         assert_eq!(unknown, Some("session.some.future.event"));
         assert_eq!(st.feed.unknown_events, 1);
+    }
+
+    #[test]
+    fn history_maps_system_markers_and_skips_contentless() {
+        let mut st = FeedState::new();
+        let messages: Vec<Message> = vec![
+            serde_json::from_value(json!({ "id": "m1", "type": "user",
+                "time": {"created": 1}, "text": "hi" }))
+                .unwrap(),
+            // the "empty rectangle" offenders from real 2.4.x history
+            serde_json::from_value(json!({ "id": "m2", "type": "agent-switched",
+                "time": {"created": 2}, "agent": "plan", "previous": "build" }))
+                .unwrap(),
+            serde_json::from_value(json!({ "id": "m3", "type": "model-switched",
+                "time": {"created": 3},
+                "model": {"id": "m", "providerID": "p"},
+                "previous": {"id": "m0", "providerID": "p0"} }))
+                .unwrap(),
+            serde_json::from_value(json!({ "id": "m4", "type": "synthetic",
+                "time": {"created": 4}, "text": "<background-result .../>" }))
+                .unwrap(),
+            serde_json::from_value(json!({ "id": "m5", "type": "idle",
+                "time": {"created": 5}, "outcome": "interrupted" }))
+                .unwrap(),
+            serde_json::from_value(json!({ "id": "m6", "type": "assistant",
+                "time": {"created": 6}, "content": [{"type": "text", "text": "ok"}] }))
+                .unwrap(),
+        ];
+        st.load_history(&messages);
+
+        // idle (no parts) is dropped entirely; the rest keeps chat order.
+        assert_eq!(st.feed.messages.len(), 5);
+        let ids: Vec<&str> = st.feed.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m1", "m2", "m3", "m4", "m6"]);
+
+        assert_eq!(st.feed.messages[1].role, Role::System);
+        match &st.feed.messages[1].parts[0] {
+            PartView::Notice { text } => assert_eq!(text, "agent switched: build → plan"),
+            other => panic!("{other:?}"),
+        }
+        // a system notice shows its own text; the switch target model is not
+        // repeated as a badge
+        assert_eq!(st.feed.messages[1].model, None);
+        match &st.feed.messages[2].parts[0] {
+            PartView::Notice { text } => {
+                assert_eq!(text, "model switched: p0/m0 → p/m")
+            }
+            other => panic!("{other:?}"),
+        }
+        match &st.feed.messages[3].parts[0] {
+            PartView::Notice { text } => assert_eq!(text, "<background-result .../>"),
+            other => panic!("{other:?}"),
+        }
+        // chat messages untouched by all this
+        assert_eq!(st.feed.messages[0].role, Role::User);
+        assert_eq!(st.feed.messages[4].role, Role::Assistant);
+    }
+
+    #[test]
+    fn agent_switch_notice_survives_missing_previous() {
+        let m: Message = serde_json::from_value(json!({
+            "id": "m", "type": "agent-switched", "time": {"created": 1},
+            "agent": "build"
+        }))
+        .unwrap();
+        assert_eq!(agent_switch_text(&m).as_deref(), Some("agent switched to build"));
+
+        // agent name missing (future shape?) → no notice, message is skipped
+        let m: Message = serde_json::from_value(json!({
+            "id": "m", "type": "agent-switched", "time": {"created": 1}
+        }))
+        .unwrap();
+        assert_eq!(agent_switch_text(&m), None);
     }
 
     #[test]

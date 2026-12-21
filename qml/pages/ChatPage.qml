@@ -8,9 +8,10 @@ Page {
     property string sessionId: ""
     property string currentTitle: ""
     // Feed snapshot: { messages: [{id, role, model, created, live, parts:[...]}],
-    //                  busy, note, unknown_events, permissions: [], forms: [] }
+    //                  busy, note, unknown_events, permissions: [], forms: [],
+    //                  agent }
     property var feed: ({ messages: [], busy: false, note: null, unknown_events: 0,
-                          permissions: [], forms: [] })
+                          permissions: [], forms: [], agent: null })
     property int feedVersion: -1
     // Stick-to-bottom while the agent streams; cleared when the user
     // scrolls up, restored when they scroll back to the end.
@@ -43,6 +44,9 @@ Page {
     /// a stream of red "reply failed" banners.
     property bool formBusy: false
     property bool permBusy: false
+    /// An agent (plan/build mode) switch is in flight — blocks double taps;
+    /// cleared by the next feed update (the switch publishes either way).
+    property bool modeBusy: false
     /// Flat render rows for the form dialog — one control per row, see
     /// `rebuildFormRows`.
     property var formRows: []
@@ -99,48 +103,18 @@ Page {
                || (t.status === "pending" && page.feed.busy)
     }
 
-    function groupRunning(parts) {
-        if (!parts) return false
-        for (var i = 0; i < parts.length; i++) {
-            if (parts[i].rowType === "tool" && toolRunning(parts[i].rowPart)) return true
-        }
-        return false
-    }
-
-    function groupFailed(parts) {
-        if (!parts) return false
-        for (var i = 0; i < parts.length; i++) {
-            if (parts[i].rowType === "tool" && parts[i].rowPart
-                && parts[i].rowPart.status === "failed") return true
-        }
-        return false
-    }
-
-    function summaryText(parts) {
-        if (!parts) return ""
-        var cmds = 0
-        var thoughts = 0
-        var runningName = ""
-        for (var i = 0; i < parts.length; i++) {
-            var r = parts[i]
-            if (r.rowType === "tool") {
-                cmds++
-                if (runningName.length === 0 && toolRunning(r.rowPart)) {
-                    runningName = (r.rowPart && r.rowPart.name) || "command"
-                }
-            } else {
-                thoughts++
-            }
-        }
-        if (runningName.length > 0) return "running: " + runningName
-        return cmds + (cmds === 1 ? " command" : " commands")
-               + "  ·  " + thoughts + (thoughts === 1 ? " thought" : " thoughts")
-    }
-
     /// Append a finished run of tool/reasoning parts to the row list:
     /// a lone part renders as its own row (unchanged behaviour), a run of
     /// two or more compacts into ONE summary row (CLI-style), whose member
     /// rows appear only while the group is expanded.
+    ///
+    /// The summary row carries PRECOMPUTED SCALARS — `rowText` is the
+    /// "N commands · M thoughts" label, `rowRunning`/`rowFailed` drive the
+    /// spinner and dot. The members themselves are NOT stored as a role:
+    /// a `rowParts` array-of-objects role read back as empty on the device
+    /// (Qt 5.6 ListModel role corruption — same family of bugs as the
+    /// null-role and modelData ones documented below), so every collapsed
+    /// group showed "0 commands · 0 thoughts". Scalars round-trip fine.
     ///
     /// Row objects use ListModel role names (`rowType`, `rowIdx`, …):
     /// they are fed to a per-message ListModel (see `syncRows`), and Qt
@@ -152,7 +126,7 @@ Page {
     // and the delegate scope then refuses to resolve the identifier at
     // all ("ReferenceError: rowParts is not defined", observed on-device
     // — unguarded bindings in hidden sibling blocks still evaluate).
-    // Empty slots use {} / [] instead, which resolve fine.
+    // Empty slots use {} / false instead, which resolve fine.
     function pushRun(rows, message, run) {
         if (run.length === 0) return
         if (run.length === 1) {
@@ -160,8 +134,28 @@ Page {
             return
         }
         var start = run[0].rowIdx
+        var cmds = 0
+        var thoughts = 0
+        var failed = false
+        var runningName = ""
+        for (var i = 0; i < run.length; i++) {
+            var r = run[i]
+            if (r.rowType === "tool") {
+                cmds++
+                if (runningName.length === 0 && toolRunning(r.rowPart))
+                    runningName = (r.rowPart && r.rowPart.name) || "command"
+                if (r.rowPart && r.rowPart.status === "failed") failed = true
+            } else {
+                thoughts++
+            }
+        }
+        var text = runningName.length > 0
+                ? "running: " + runningName
+                : cmds + (cmds === 1 ? " command" : " commands")
+                  + "  ·  " + thoughts + (thoughts === 1 ? " thought" : " thoughts")
         rows.push({ rowType: "summary", rowIdx: -1, rowPart: {},
-                    rowText: "", rowStart: start, rowParts: run })
+                    rowText: text, rowStart: start,
+                    rowRunning: runningName.length > 0, rowFailed: failed })
         if (page.groupExpanded[message.id + ":" + start] === true) {
             for (var j = 0; j < run.length; j++) rows.push(run[j])
         }
@@ -180,7 +174,16 @@ Page {
             var p = parts[i]
             if (p.kind === "tool" || p.kind === "reasoning") {
                 run.push({ rowType: p.kind, rowIdx: i, rowPart: p,
-                           rowText: "", rowStart: -1, rowParts: [] })
+                           rowText: "", rowStart: -1,
+                           rowRunning: false, rowFailed: false })
+            } else if (p.kind === "notice") {
+                // System marker (agent/model switch, injected input): verbatim
+                // plain text — no markdown, no code/table splitting.
+                pushRun(rows, message, run)
+                run = []
+                rows.push({ rowType: "notice", rowIdx: i, rowPart: {},
+                            rowText: p.text || "", rowStart: -1,
+                            rowRunning: false, rowFailed: false })
             } else {
                 pushRun(rows, message, run)
                 run = []
@@ -190,7 +193,8 @@ Page {
                 var segs = MD.mdSegments(raw)
                 for (var s = 0; s < segs.length; s++) {
                     rows.push({ rowType: segs[s].type, rowIdx: i, rowPart: {},
-                                rowText: segs[s].text, rowStart: -1, rowParts: [] })
+                                rowText: segs[s].text, rowStart: -1,
+                                rowRunning: false, rowFailed: false })
                 }
             }
         }
@@ -259,6 +263,18 @@ Page {
         inputField.text = ""
         page.stickToBottom = true
         scrollTimer.restart()
+    }
+
+    /// The session's primary agent — opencode's "plan"/"build" modes.
+    /// Unknown/custom agents pass through for display unchanged.
+    function currentMode() {
+        return page.feed.agent || ""
+    }
+
+    /// The mode the toggle pill switches TO: plan ⇄ build (the two
+    /// primary agents); any other agent switches to plan first.
+    function nextMode() {
+        return page.currentMode() === "plan" ? "build" : "plan"
     }
 
     function fmtTime(ms) {
@@ -616,6 +632,7 @@ Page {
 
             property var message: msg
             property bool isUser: message.role === "user"
+            property bool isSystem: message.role === "system"
             // Width available for content inside a bubble.
             property real textWidth: msgItem.width - 2 * Theme.horizontalPageMargin
 
@@ -658,9 +675,9 @@ Page {
                 radius: Theme.paddingSmall
                 color: msgItem.isUser ? Theme.rgba(Theme.highlightColor, 0.15)
                                       : "transparent"
-                border.color: msgItem.isUser ? "transparent"
-                                             : Theme.rgba(Theme.secondaryColor, 0.35)
-                border.width: msgItem.isUser ? 0 : 1
+                border.color: (msgItem.isUser || msgItem.isSystem)
+                              ? "transparent" : Theme.rgba(Theme.secondaryColor, 0.35)
+                border.width: (msgItem.isUser || msgItem.isSystem) ? 0 : 1
 
                 Column {
                     id: column
@@ -707,6 +724,19 @@ Page {
                                 onLinkActivated: Qt.openUrlExternally(link)
                             }
 
+                            // Notice row: system marker (agent/model switch,
+                            // injected harness input) — dim, small, plain.
+                            Label {
+                                width: parent.width
+                                visible: rowType === "notice"
+                                text: rowText || ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: Theme.secondaryColor
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                opacity: 0.7
+                            }
+
                             // Code row: fenced-block content, monospace, one
                             // source line per rendered line — scrolled
                             // HORIZONTALLY instead of re-wrapped, like a
@@ -738,6 +768,38 @@ Page {
                                 HorizontalScrollDecorator { flickable: codeFlick }
                             }
 
+                            // Table row: a GFM pipe table rendered as a
+                            // rich-text <table>. Qt lays the table out at
+                            // its natural width, so columns never squash —
+                            // a wide table scrolls HORIZONTALLY instead of
+                            // re-wrapping cell text (which would destroy
+                            // the columns). Same idiom as the code row.
+                            Item {
+                                width: parent.width
+                                height: tableLabel.implicitHeight
+                                visible: rowType === "table"
+
+                                SilicaFlickable {
+                                    id: tableFlick
+                                    anchors.fill: parent
+                                    clip: true
+                                    contentWidth: tableLabel.implicitWidth
+                                    contentHeight: tableLabel.implicitHeight
+
+                                    Label {
+                                        id: tableLabel
+                                        textFormat: Text.RichText
+                                        wrapMode: Text.NoWrap
+                                        text: MD.mdTableHtml(rowText || "")
+                                        color: Theme.primaryColor
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        onLinkActivated: Qt.openUrlExternally(link)
+                                    }
+                                }
+
+                                HorizontalScrollDecorator { flickable: tableFlick }
+                            }
+
                             // Compacted group: two or more consecutive tool
                             // calls / reasoning parts as ONE row — spinner
                             // while anything runs, red/green dot when done,
@@ -759,8 +821,7 @@ Page {
                                         anchors.centerIn: parent
                                         scale: 0.6
                                         visible: running
-                                        running: rowType === "summary"
-                                                 && page.groupRunning(rowParts)
+                                        running: rowType === "summary" && rowRunning
                                         size: BusyIndicatorSize.ExtraSmall
                                     }
 
@@ -768,8 +829,7 @@ Page {
                                         anchors.centerIn: parent
                                         visible: !sumBusy.running
                                         text: "●"
-                                        color: page.groupFailed(rowParts)
-                                               ? Theme.errorColor : "#66bb6a"
+                                        color: rowFailed ? Theme.errorColor : "#66bb6a"
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                     }
                                 }
@@ -779,7 +839,7 @@ Page {
                                     x: sumSlot.width + Theme.paddingSmall
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - x - sumHint.width - Theme.paddingSmall
-                                    text: page.summaryText(rowParts)
+                                    text: rowText || ""
                                     elide: Text.ElideRight
                                     color: Theme.secondaryHighlightColor
                                     font.pixelSize: Theme.fontSizeExtraSmall
@@ -1061,9 +1121,44 @@ Page {
             }
             spacing: Theme.paddingSmall
 
+            // Plan/build mode switch: plain text like the web UI — blue
+            // "build", orange "plan" — a tap flips the session's agent
+            // (POST …/session/{id}/agent). Hidden until the session's
+            // agent is known (older servers, session info not fetched yet).
+            Item {
+                id: modePill
+                anchors.verticalCenter: parent.verticalCenter
+                visible: page.currentMode().length > 0
+                opacity: page.modeBusy ? 0.4 : 1.0
+                width: modeLabel.width + Theme.paddingSmall
+                height: Math.max(modeLabel.height, Theme.itemSizeExtraSmall)
+
+                Label {
+                    id: modeLabel
+                    anchors.centerIn: parent
+                    text: page.currentMode()
+                    // opencode's own agent colors: default-theme blue for
+                    // build, orange for plan.
+                    color: page.currentMode() === "plan" ? "#ff9800"
+                                                         : "#5c9cf5"
+                    font.pixelSize: Theme.fontSizeSmall
+                    font.bold: true
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !page.modeBusy
+                    onClicked: {
+                        page.modeBusy = true
+                        bridge.set_agent(page.nextMode())
+                    }
+                }
+            }
+
             TextField {
                 id: inputField
                 width: composerRow.width - sendBtn.width - parent.spacing
+                       - (modePill.visible ? modePill.width + parent.spacing : 0)
                 placeholderText: page.feed.busy ? "Agent is working…" : "Message"
                 EnterKey.onClicked: page.send()
             }
@@ -1499,6 +1594,7 @@ Page {
             }
             page.feedVersion = s.feedVersion
             page.feed = feed
+            page.modeBusy = false
             page.applyMessages(feed.messages)
             var note = feed.note || ""
             if (note !== page.lastNote) {
