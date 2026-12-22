@@ -168,7 +168,7 @@ Page {
 
                 Label {
                     width: parent.width
-                    text: (modelData.busy ? "● working   " : "") + (modelData.directory || "")
+                    text: (modelData.busy ? "● agent working   " : "") + (modelData.directory || "")
                     elide: Text.ElideMiddle
                     color: modelData.busy ? Theme.highlightColor : Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeExtraSmall

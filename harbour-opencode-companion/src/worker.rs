@@ -5,7 +5,7 @@
 //! server events (pushed by the SSE task) and a slow tick that debounces
 //! session-list refreshes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,12 @@ struct State {
     sse_task: Option<tokio::task::JoinHandle<()>>,
     /// Session list should be refetched (debounced by `SESSION_REFRESH`).
     sessions_dirty: bool,
+    /// Live "the AI agent is doing something" state per session, driven by
+    /// execution events (`session.execution.*`, `session.idle`, …). These
+    /// events carry the sessionID of *every* session, so the session list
+    /// can show live agent activity — the `time.busy` timestamp alone cannot,
+    /// because the server keeps it after a turn has ended.
+    session_busy: HashMap<String, bool>,
     last_session_fetch: Option<Instant>,
     /// Last pending-dialog fetch (debounced by `DIALOG_REFRESH`).
     last_dialog_fetch: Option<Instant>,
@@ -204,6 +210,7 @@ impl State {
                 self.client = None;
                 self.current = None;
                 self.sessions.clear();
+                self.session_busy.clear();
                 self.feed = FeedState::new();
                 self.sessions_dirty = false;
                 set(shared, |s| {
@@ -681,7 +688,19 @@ impl State {
             Ok(sessions) => {
                 self.sessions = sessions;
                 self.update_current_from_list(shared);
-                let view: Vec<serde_json::Value> = self.sessions.iter().map(session_view).collect();
+                let view: Vec<serde_json::Value> = self
+                    .sessions
+                    .iter()
+                    .map(|s| {
+                        let mut v = session_view(s);
+                        // Live event-driven state wins over the list's
+                        // timestamps while we have seen execution events.
+                        if let Some(&busy) = self.session_busy.get(&s.id) {
+                            v["busy"] = serde_json::Value::Bool(busy);
+                        }
+                        v
+                    })
+                    .collect();
                 set(shared, |s| {
                     s.sessions_json = serde_json::Value::Array(view).to_string();
                     s.sessions_version += 1;
@@ -697,7 +716,12 @@ impl State {
         let Some(current) = self.current.as_deref() else { return };
         let entry = self.sessions.iter().find(|s| s.id == current);
         let (title, busy) = match entry {
-            Some(s) => (s.display_title(), s.time.as_ref().map(|t| t.busy.is_some()).unwrap_or(false)),
+            Some(s) => {
+                let busy = self.session_busy.get(&s.id).copied().unwrap_or_else(|| {
+                    s.time.as_ref().map(|t| t.is_busy()).unwrap_or(false)
+                });
+                (s.display_title(), busy)
+            }
             None => (String::new(), false),
         };
         set(shared, |s| {
@@ -711,6 +735,26 @@ impl State {
     }
 
     async fn apply_event(&mut self, ev: EventEnvelope, shared: &Arc<Mutex<Shared>>) {
+        // Live "agent is working" indicator for every session-list row.
+        // Execution events arrive for all sessions, not only the open one,
+        // so the list shows real agent activity instead of the server's
+        // (always-present after the first turn) `time.busy` timestamp.
+        let busy_change = match ev.kind.as_str() {
+            "session.execution.started" | "session.step.started" => Some(true),
+            "session.execution.succeeded" | "session.execution.failed"
+            | "session.execution.interrupted" | "session.idle" => Some(false),
+            "session.step.ended" => {
+                // A step finishing in "tool-calls" is followed by another
+                // step; only a final finish means the agent stopped working.
+                (ev.data.get("finish").and_then(|v| v.as_str()) != Some("tool-calls"))
+                    .then_some(false)
+            }
+            _ => None,
+        };
+        if let (Some(busy), Some(id)) = (busy_change, ev.session_id()) {
+            self.session_busy.insert(id.to_string(), busy);
+            self.update_session_busy_view(shared, id, busy);
+        }
         // Any session.* event can change the session list (titles, order,
         // busy); refetching is debounced in the tick branch.
         if ev.kind.starts_with("session.") {
@@ -944,6 +988,9 @@ impl State {
     async fn resync_after_stream_up(&mut self, shared: &Arc<Mutex<Shared>>) {
         let Some(client) = self.client.clone() else { return };
         let Some(current) = self.current.clone() else { return };
+        // Events missed while the stream was down are never replayed, so the
+        // live per-session busy state starts over from the list timestamps.
+        self.session_busy.clear();
         match client.messages(&current).await {
             Ok(messages) => {
                 log::info!("resynced history of {current} after stream (re)connect");
@@ -953,6 +1000,29 @@ impl State {
         }
         self.refresh_dialogs(shared).await;
         self.refresh_session_meta(shared).await;
+    }
+
+    /// Patch the busy flag of one session-list row without refetching: the
+    /// execution events arrive for every session, so the list can show live
+    /// agent activity instead of waiting for the next list refresh.
+    fn update_session_busy_view(&self, shared: &Arc<Mutex<Shared>>, id: &str, busy: bool) {
+        set(shared, |s| {
+            let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(&s.sessions_json)
+            else {
+                return;
+            };
+            let mut changed = false;
+            for row in rows.iter_mut() {
+                if row.get("id").and_then(|v| v.as_str()) == Some(id) {
+                    row["busy"] = serde_json::Value::Bool(busy);
+                    changed = true;
+                }
+            }
+            if changed {
+                s.sessions_json = serde_json::Value::Array(rows).to_string();
+                s.sessions_version += 1;
+            }
+        });
     }
 
     fn publish_feed(&self, shared: &Arc<Mutex<Shared>>) {
@@ -1011,7 +1081,7 @@ fn session_view(s: &Session) -> serde_json::Value {
         "agent": s.agent,
         "outcome": s.outcome,
         "updated": s.time.as_ref().and_then(|t| t.last_activity()),
-        "busy": s.time.as_ref().map(|t| t.busy.is_some()).unwrap_or(false),
+        "busy": s.time.as_ref().map(|t| t.is_busy()).unwrap_or(false),
     })
 }
 

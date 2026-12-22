@@ -47,9 +47,11 @@ pub struct SessionTime {
     pub created: Option<u64>,
     #[serde(default)]
     pub updated: Option<u64>,
-    /// Set while the session is processing; absent when idle.
+    /// Timestamp of the last transition into the busy state; kept after the
+    /// turn ends (use `is_busy()` for the current state).
     #[serde(default)]
     pub busy: Option<u64>,
+    /// Timestamp of the last transition into the idle state.
     #[serde(default)]
     pub idle: Option<u64>,
     #[serde(default)]
@@ -63,6 +65,21 @@ impl SessionTime {
             .or(self.idle)
             .or(self.busy)
             .or(self.created)
+    }
+
+    /// Whether the session is currently processing.
+    ///
+    /// The server does not clear `busy` when a turn ends: `busy` and `idle`
+    /// are the timestamps of the last busy/idle transitions. A session is
+    /// busy only while its busy marker is newer than its idle marker —
+    /// testing `busy.is_some()` alone would mark every session that was ever
+    /// busy as working forever.
+    pub fn is_busy(&self) -> bool {
+        match (self.busy, self.idle) {
+            (Some(busy), Some(idle)) => busy > idle,
+            (Some(_), None) => true,
+            _ => false,
+        }
     }
 }
 
@@ -256,6 +273,24 @@ mod tests {
         assert_eq!(s.directory(), Some("/home/user/project"));
         assert_eq!(s.model.as_ref().unwrap().to_string(), "radiance/m1");
         assert_eq!(s.time.unwrap().last_activity(), Some(2));
+    }
+
+    #[test]
+    fn busy_requires_a_newer_busy_than_idle_marker() {
+        // Busy marker older than the idle marker: the turn has ended.
+        let t = SessionTime { busy: Some(3), idle: Some(4), ..Default::default() };
+        assert!(!t.is_busy());
+        // Idle marker newer: idle.
+        let t = SessionTime { busy: Some(3), idle: Some(2), ..Default::default() };
+        assert!(t.is_busy());
+        // Busy marker without any idle marker: still processing.
+        let t = SessionTime { busy: Some(3), ..Default::default() };
+        assert!(t.is_busy());
+        // Never busy: idle.
+        let t = SessionTime::default();
+        assert!(!t.is_busy());
+        let t = SessionTime { idle: Some(4), ..Default::default() };
+        assert!(!t.is_busy());
     }
 
     #[test]
