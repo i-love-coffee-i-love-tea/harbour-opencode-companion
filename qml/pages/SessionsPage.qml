@@ -8,6 +8,30 @@ Page {
     property int sessionsVersion: -1
     property string detail: ""
 
+    // ---- "agent working" spinner -------------------------------------------
+    // Same braille frames and 80 ms interval as the opencode CLI
+    // (spinner.tsx SPINNER_FRAMES). One shared frame keeps all busy rows in
+    // sync and only animates while at least one session is busy.
+    property var spinnerFrames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    property int spinnerFrameIndex: 0
+    property string spinnerFrame: spinnerFrames[0]
+    property bool anyAgentBusy: {
+        for (var i = 0; i < page.sessions.length; i++) {
+            if (page.sessions[i].busy) return true
+        }
+        return false
+    }
+
+    Timer {
+        interval: 80
+        repeat: true
+        running: page.anyAgentBusy
+        onTriggered: {
+            page.spinnerFrameIndex = (page.spinnerFrameIndex + 1) % page.spinnerFrames.length
+            page.spinnerFrame = page.spinnerFrames[page.spinnerFrameIndex]
+        }
+    }
+
     // ---- dialogs (rename / new session) ------------------------------------
     // Silica Dialog open/close are methods; the dialog-shown flags keep the
     // poll timer alive while a dialog sits on the page stack (same pattern
@@ -168,7 +192,7 @@ Page {
 
                 Label {
                     width: parent.width
-                    text: (modelData.busy ? "● agent working   " : "") + (modelData.directory || "")
+                    text: (modelData.busy ? page.spinnerFrame + " agent working   " : "") + (modelData.directory || "")
                     elide: Text.ElideMiddle
                     color: modelData.busy ? Theme.highlightColor : Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeExtraSmall
