@@ -8,6 +8,60 @@ Page {
     property int sessionsVersion: -1
     property string detail: ""
 
+    // ---- dialogs (rename / new session) ------------------------------------
+    // Silica Dialog open/close are methods; the dialog-shown flags keep the
+    // poll timer alive while a dialog sits on the page stack (same pattern
+    // as ChatPage).
+
+    property string renameTargetId: ""
+    property string renameTargetTitle: ""
+    property bool renameDlgShown: false
+
+    // New session: the project list comes from the worker
+    // (`bridge.list_projects()`); each entry is `{id, canonical, name}`.
+    property var projects: []
+    property string newSessionDir: ""
+    property bool newDlgShown: false
+    /// Set when "Create" was tapped: the worker creates the session and
+    /// bumps `status.openVersion` when it opens it; we then open the chat on
+    /// `status.current`.
+    property bool waitingForNew: false
+    property int lastOpenVersion: -1
+
+    function openNewSession() {
+        bridge.list_projects()
+        page.newSessionDir = ""
+        page.newDlgShown = true
+        newSessionDialog.open()
+    }
+
+    /// Create the session in the picked project's canonical directory; the
+    /// worker sets `status.current` to the new id when it opens it.
+    function createSession() {
+        if (page.newSessionDir.length === 0) return
+        var dir = page.newSessionDir
+        page.newDlgShown = false
+        page.waitingForNew = true
+        newSessionDialog.close()
+        bridge.new_session(dir)
+    }
+
+    function openRename(id, title) {
+        page.renameTargetId = id
+        page.renameTargetTitle = title || ""
+        page.renameDlgShown = true
+        renameDialog.open()
+    }
+
+    function submitRename(text) {
+        var t = (text || "").trim()
+        if (t.length === 0) return
+        page.renameDlgShown = false
+        renameDialog.close()
+        bridge.rename_session(page.renameTargetId, t)
+        page.sessionsVersion = -1 // refetch the list on the next poll
+    }
+
     // ms-since-epoch → "hh:mm" today, "dd.MM." otherwise.
     function fmtTime(ms) {
         if (!ms) return ""
@@ -31,6 +85,16 @@ Page {
 
         PullDownMenu {
             MenuItem {
+                text: "New session"
+                onClicked: page.openNewSession()
+            }
+            MenuItem {
+                text: "Saved permissions"
+                enabled: page.sessions.length > 0
+                onClicked: pageStack.push(Qt.resolvedUrl("PermissionsPage.qml"),
+                                          { sessionId: page.sessions[0].id })
+            }
+            MenuItem {
                 text: "Refresh"
                 onClicked: bridge.refresh_sessions()
             }
@@ -50,6 +114,27 @@ Page {
             id: item
             width: ListView.view.width
             height: contents.height + 2 * Theme.paddingMedium
+
+            // Long-press: rename / delete via Sailfish context menu.
+            ContextMenu {
+                id: menu
+                MenuItem {
+                    text: "Rename"
+                    onClicked: page.openRename(modelData.id, modelData.title)
+                }
+                MenuItem {
+                    text: "Delete"
+                    onClicked: deleteRemorse.show(item)
+                }
+            }
+
+            RemorseItem {
+                id: deleteRemorse
+                onTriggered: {
+                    bridge.delete_session(modelData.id)
+                    page.sessionsVersion = -1
+                }
+            }
 
             Column {
                 id: contents
@@ -101,6 +186,7 @@ Page {
             }
 
             onClicked: pageStack.push(Qt.resolvedUrl("ChatPage.qml"), { sessionId: modelData.id })
+            onPressAndHold: menu.open(item)
         }
 
         VerticalScrollDecorator {}
@@ -117,10 +203,111 @@ Page {
         }
     }
 
+    // ---- rename dialog --------------------------------------------------------
+
+    Dialog {
+        id: renameDialog
+
+        onDone: page.renameDlgShown = false
+
+        onOpened: renameField.text = page.renameTargetTitle
+
+        Column {
+            width: parent.width
+
+            DialogHeader {
+                title: "Rename session"
+                acceptText: "Rename"
+                cancelText: "Cancel"
+            }
+
+            TextField {
+                id: renameField
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                x: Theme.horizontalPageMargin
+                label: "Title"
+                placeholderText: "Session title"
+                EnterKey.onClicked: page.submitRename(text)
+            }
+        }
+
+        onAccepted: page.submitRename(renameField.text)
+    }
+
+    // ---- new-session dialog: pick a project directory -------------------------
+
+    Dialog {
+        id: newSessionDialog
+
+        onDone: page.newDlgShown = false
+
+        Column {
+            width: parent.width
+
+            DialogHeader {
+                title: "New session"
+                acceptText: "Create"
+                cancelText: "Cancel"
+            }
+
+            // Project list from the server: one row per project (canonical
+            // directory); tapping picks it.
+            Repeater {
+                model: page.projects
+                delegate: BackgroundItem {
+                    width: parent.width
+                    height: projCol.height + 2 * Theme.paddingSmall
+                    highlighted: page.newSessionDir === modelData.canonical
+
+                    Column {
+                        id: projCol
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        y: Theme.paddingSmall
+                        spacing: Theme.paddingSmall / 2
+
+                        Label {
+                            width: parent.width
+                            text: modelData.name || modelData.canonical || ""
+                            elide: Text.ElideRight
+                            color: page.newSessionDir === modelData.canonical
+                                   ? Theme.highlightColor : Theme.primaryColor
+                            font.pixelSize: Theme.fontSizeSmall
+                        }
+
+                        Label {
+                            width: parent.width
+                            visible: text.length > 0
+                            text: modelData.name ? modelData.canonical || "" : ""
+                            elide: Text.ElideMiddle
+                            color: Theme.secondaryColor
+                            font.pixelSize: Theme.fontSizeExtraSmall
+                            opacity: 0.8
+                        }
+                    }
+
+                    onClicked: page.newSessionDir = modelData.canonical
+                }
+            }
+
+            Label {
+                visible: page.projects.length === 0
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: "No projects known to the server."
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+            }
+        }
+
+        onAccepted: page.createSession()
+    }
+
     // Poll the bridge; refetch the list when its version changed.
     Timer {
         interval: 500
         running: page.status === PageStatus.Active
+                 || page.renameDlgShown || page.newDlgShown
         repeat: true
         onTriggered: {
             try {
@@ -130,6 +317,19 @@ Page {
                     page.sessionsVersion = s.sessionsVersion
                     page.sessions = JSON.parse(bridge.sessions_json())
                 }
+                if (page.newDlgShown) {
+                    page.projects = JSON.parse(bridge.projects_json())
+                }
+                // The worker signals a freshly-opened session by bumping
+                // openVersion: a new-session create navigates to the chat.
+                var ov = s.openVersion === undefined ? -1 : s.openVersion
+                var opened = ov !== page.lastOpenVersion
+                if (page.lastOpenVersion !== -1 && opened && page.waitingForNew
+                    && (s.current || "").length > 0) {
+                    page.waitingForNew = false
+                    pageStack.push(Qt.resolvedUrl("ChatPage.qml"), { sessionId: s.current })
+                }
+                page.lastOpenVersion = ov
             } catch (e) {
                 // bridge not ready yet
             }

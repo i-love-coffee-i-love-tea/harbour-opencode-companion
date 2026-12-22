@@ -261,6 +261,13 @@ pub struct Feed {
     /// on servers without the field; then always the current value, kept
     /// in sync on every `…/agent` switch.
     pub agent: Option<String>,
+    /// Current model of the session as `providerID/id` (`Session.Info.model`),
+    /// kept in sync on every `…/model` switch. `None` until known.
+    pub model: Option<String>,
+    /// Chat-capable models available at the session's location
+    /// (`GET /api/model`), pre-filtered: `{id, providerID, name, variants:
+    /// [{id}]}` — the composer's model picker reads this.
+    pub models: Vec<serde_json::Value>,
 }
 
 /// Which kind of stream a live accumulator tracks.
@@ -298,6 +305,8 @@ impl Default for Feed {
             project_dir: String::new(),
             context_tokens: None,
             agent: None,
+            model: None,
+            models: Vec::new(),
         }
     }
 }
@@ -403,17 +412,25 @@ impl FeedState {
         self.feed.jobs = jobs;
     }
 
-    /// Record the session's project directory, current context size and
-    /// primary agent (plan/build mode) — all read from `Session.Info`.
+    /// Record the session's project directory, current context size, primary
+    /// agent (plan/build mode) and current model — all read from
+    /// `Session.Info`. `model` is `providerID/id` (variant omitted).
     pub fn set_session_meta(
         &mut self,
         project_dir: String,
         context_tokens: Option<u64>,
         agent: Option<String>,
+        model: Option<String>,
     ) {
         self.feed.project_dir = project_dir;
         self.feed.context_tokens = context_tokens;
         self.feed.agent = agent;
+        self.feed.model = model;
+    }
+
+    /// Set the model picker's entries (already filtered to chat models).
+    pub fn set_models(&mut self, models: Vec<serde_json::Value>) {
+        self.feed.models = models;
     }
 
     /// Stamp the generation speed onto a (live-built) message once its detail
@@ -543,14 +560,30 @@ impl FeedState {
             | "form.created"
             | "form.replied"
             | "form.cancelled" => None,
+            // Compaction lifecycle: a compaction run may end without an
+            // `session.idle` (the server reports it as compaction.*), so the
+            // busy flag follows its own start/terminal events. Failures carry
+            // a structured error (same shape as session.error).
+            "session.compaction.started" => {
+                self.feed.busy = true;
+                None
+            }
+            "session.compaction.ended" => {
+                self.feed.busy = false;
+                None
+            }
+            "session.compaction.failed" => {
+                self.feed.busy = false;
+                let note = human_error(&ev.data);
+                self.feed.note = Some(format!("compact failed: {note}"));
+                None
+            }
             // Server-level events that carry no per-message content. The
             // worker acts on session lifecycle ones by resyncing the session
             // list; the feed itself stays untouched.
             "server.connected"
             | "session.updated"
             | "session.deleted"
-            | "session.compaction.started"
-            | "session.compaction.ended"
             | "session.usage.updated"
             | "project.updated"
             | "shell.created"
@@ -857,9 +890,14 @@ fn truncate(s: &str, limit: usize) -> String {
 /// a one-line human message.
 fn human_error(data: &serde_json::Value) -> String {
     let err = data.get("error").unwrap_or(data);
-    let name = err.get("name").and_then(|v| v.as_str()).unwrap_or("Error");
+    let name = err
+        .get("name")
+        .or_else(|| err.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Error");
     let message = err
         .pointer("/data/message")
+        .or_else(|| err.get("message"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
@@ -958,6 +996,25 @@ mod tests {
         let unknown = st.apply(&ev);
         assert_eq!(unknown, Some("session.some.future.event"));
         assert_eq!(st.feed.unknown_events, 1);
+    }
+
+    #[test]
+    fn compaction_lifecycle_drives_busy_and_notes() {
+        let mut st = FeedState::new();
+        st.apply(&ev("session.compaction.started", json!({"sessionID": "ses_1", "reason": "manual"})));
+        assert!(st.feed.busy);
+        st.apply(&ev("session.compaction.ended", json!({"sessionID": "ses_1", "reason": "manual"})));
+        assert!(!st.feed.busy);
+        assert_eq!(st.feed.note, None);
+
+        st.apply(&ev("session.compaction.started", json!({"sessionID": "ses_1", "reason": "manual"})));
+        assert!(st.feed.busy);
+        st.apply(&ev("session.compaction.failed", json!({
+            "sessionID": "ses_1", "reason": "manual",
+            "error": {"type": "ProviderError", "message": "context overflow"}
+        })));
+        assert!(!st.feed.busy);
+        assert_eq!(st.feed.note.as_deref(), Some("compact failed: ProviderError: context overflow"));
     }
 
     #[test]

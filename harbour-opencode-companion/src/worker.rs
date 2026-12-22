@@ -65,6 +65,9 @@ struct State {
     /// The jobs endpoint is experimental; a missing/broken one is warned
     /// about once, then silently tolerated (the rest of the app works).
     jobs_error_logged: bool,
+    /// Model list was fetched for this project directory (refresh only when
+    /// the session's directory changes).
+    models_dir: Option<String>,
 }
 
 const SESSION_REFRESH: Duration = Duration::from_secs(2);
@@ -219,32 +222,10 @@ impl State {
                 self.refresh_sessions(shared).await;
             }
             Cmd::OpenSession { id } => {
-                self.current = Some(id.clone());
-                self.feed = FeedState::new();
-                self.update_current_from_list(shared);
-                let Some(client) = self.client.clone() else { return };
-                match client.messages(&id).await {
-                    Ok(messages) => self.feed.load_history(&messages),
-                    Err(e) => {
-                        log::warn!("history of {id}: {e}");
-                        self.feed.feed.note = Some(format!("history failed: {e}"));
-                    }
-                }
-                // Pending dialogs block the agent — fetch them together with
-                // the history so the chat opens with any dialog already up.
-                self.refresh_dialogs(shared).await;
-                self.refresh_session_meta(shared).await;
+                self.open_session_into(id, shared).await;
             }
             Cmd::CloseSession => {
-                self.current = None;
-                self.feed = FeedState::new();
-                set(shared, |s| {
-                    s.current.clear();
-                    s.current_title.clear();
-                    s.busy = false;
-                    s.feed_json = String::new();
-                    s.feed_version += 1;
-                });
+                self.close_current(shared);
             }
             Cmd::SendPrompt { text } => {
                 let Some(client) = self.client.clone() else { return };
@@ -295,6 +276,147 @@ impl State {
                         log::warn!("switch agent on {current}: {e}");
                         self.feed.feed.note = Some(format!("mode switch failed: {e}"));
                         self.publish_feed(shared);
+                    }
+                }
+            }
+            Cmd::SetModel { provider_id, model_id, variant } => {
+                let Some(client) = self.client.clone() else { return };
+                let Some(current) = self.current.clone() else { return };
+                let var = if variant.is_empty() { None } else { Some(variant.as_str()) };
+                match client.switch_model(&current, &provider_id, &model_id, var).await {
+                    Ok(()) => {
+                        log::info!("session {current}: model → {provider_id}/{model_id} ({variant})");
+                        self.feed.feed.model = Some(format!("{provider_id}/{model_id}"));
+                        self.publish_feed(shared);
+                        self.sessions_dirty = true;
+                    }
+                    Err(e) => {
+                        log::warn!("switch model on {current}: {e}");
+                        self.feed.feed.note = Some(format!("model switch failed: {e}"));
+                        self.publish_feed(shared);
+                    }
+                }
+            }
+            Cmd::NewSession { directory } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.create_session(&directory).await {
+                    Ok(id) => {
+                        log::info!("new session {id} in {directory}");
+                        self.sessions_dirty = true;
+                        self.open_session_into(id, shared).await;
+                    }
+                    Err(e) => {
+                        log::warn!("create session in {directory}: {e}");
+                        set(shared, |s| s.detail = format!("new session failed: {e}"));
+                    }
+                }
+            }
+            Cmd::RenameSession { id, title } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.rename_session(&id, &title).await {
+                    Ok(()) => {
+                        log::info!("renamed session {id}");
+                        self.sessions_dirty = true;
+                        if self.current.as_deref() == Some(id.as_str()) {
+                            set(shared, |s| s.current_title = title.clone());
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("rename session {id}: {e}");
+                        set(shared, |s| s.detail = format!("rename failed: {e}"));
+                    }
+                }
+            }
+            Cmd::DeleteSession { id } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.delete_session(&id).await {
+                    Ok(()) => {
+                        log::info!("deleted session {id}");
+                        self.sessions_dirty = true;
+                        if self.current.as_deref() == Some(id.as_str()) {
+                            self.close_current(shared);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("delete session {id}: {e}");
+                        set(shared, |s| s.detail = format!("delete failed: {e}"));
+                    }
+                }
+            }
+            Cmd::CompactSession => {
+                let Some(client) = self.client.clone() else { return };
+                let Some(current) = self.current.clone() else { return };
+                match client.compact_session(&current).await {
+                    Ok(()) => {
+                        log::info!("session {current}: compaction queued");
+                        self.feed.feed.busy = true;
+                        self.publish_feed(shared);
+                    }
+                    Err(e) => {
+                        log::warn!("compact {current}: {e}");
+                        self.feed.feed.note = Some(format!("compact failed: {e}"));
+                        self.publish_feed(shared);
+                    }
+                }
+            }
+            Cmd::ListProjects => {
+                let Some(client) = self.client.clone() else { return };
+                match client.list_projects().await {
+                    Ok(projects) => {
+                        let view: Vec<serde_json::Value> = projects
+                            .iter()
+                            .map(|p| {
+                                serde_json::json!({
+                                    "id": p.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                                    "canonical": p.get("canonical").and_then(|v| v.as_str()).unwrap_or(""),
+                                    "name": p.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                                })
+                            })
+                            .collect();
+                        set(shared, |s| s.projects_json = serde_json::Value::Array(view).to_string());
+                    }
+                    Err(e) => log::warn!("project list: {e}"),
+                }
+            }
+            Cmd::ListSavedPermissions => {
+                let Some(client) = self.client.clone() else { return };
+                let Some(current) = self.current.clone() else { return };
+                self.fetch_saved_permissions(&client, &current, shared).await;
+            }
+            Cmd::RemoveSavedPermission { id } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.remove_saved_permission(&id).await {
+                    Ok(()) => {
+                        log::info!("revoked saved permission {id}");
+                        if let Some((current, _)) = self.project_id_for_saved(shared) {
+                            // Re-list right away so the row disappears.
+                            self.fetch_saved_permissions(&client, &current, shared).await;
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("revoke saved permission {id}: {e}");
+                        set(shared, |s| {
+                            s.saved_permissions_json = serde_json::json!({"error": e}).to_string();
+                            s.saved_permissions_version += 1;
+                        });
+                    }
+                }
+            }
+            Cmd::FetchSessionDiff { sessionId } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.session_diff(&sessionId).await {
+                    Ok(diffs) => set(shared, |s| {
+                        s.diff_json = serde_json::Value::Array(diffs).to_string();
+                        s.diff_session = sessionId.clone();
+                        s.diff_version += 1;
+                    }),
+                    Err(e) => {
+                        log::warn!("session diff of {sessionId}: {e}");
+                        set(shared, |s| {
+                            s.diff_json = serde_json::json!({"error": e}).to_string();
+                            s.diff_session = sessionId.clone();
+                            s.diff_version += 1;
+                        });
                     }
                 }
             }
@@ -397,6 +519,124 @@ impl State {
                 // from there); this arm exists only for exhaustiveness.
             }
         }
+    }
+
+    /// Open a session: set it current, load its history, pending dialogs,
+    /// metadata and model list. Called from `Cmd::OpenSession` and by
+    /// `Cmd::NewSession` after creating the session server-side.
+    async fn open_session_into(&mut self, id: String, shared: &Arc<Mutex<Shared>>) {
+        self.current = Some(id.clone());
+        self.feed = FeedState::new();
+        self.models_dir = None;
+        self.update_current_from_list(shared);
+        set(shared, |s| {
+            s.current = id.clone();
+            s.open_version += 1;
+        });
+        let Some(client) = self.client.clone() else { return };
+        match client.messages(&id).await {
+            Ok(messages) => self.feed.load_history(&messages),
+            Err(e) => {
+                log::warn!("history of {id}: {e}");
+                self.feed.feed.note = Some(format!("history failed: {e}"));
+            }
+        }
+        // Pending dialogs block the agent — fetch them together with
+        // the history so the chat opens with any dialog already up.
+        self.refresh_dialogs(shared).await;
+        self.refresh_session_meta(shared).await;
+    }
+
+    /// Drop the current session (the chat page's sessionId now points at
+    /// nothing). Shared by `Cmd::CloseSession` and `Cmd::DeleteSession` when
+    /// the deleted session was the open one.
+    fn close_current(&mut self, shared: &Arc<Mutex<Shared>>) {
+        self.current = None;
+        self.feed = FeedState::new();
+        set(shared, |s| {
+            s.current.clear();
+            s.current_title.clear();
+            s.busy = false;
+            s.feed_json = String::new();
+            s.feed_version += 1;
+            s.open_version += 1;
+        });
+    }
+
+    /// `projectID` of the current session, resolved from the last session
+    /// list snapshot (no extra request). Returns `(session_id, project_id)`.
+    fn project_id_for_saved(&self, shared: &Arc<Mutex<Shared>>) -> Option<(String, String)> {
+        let current = self.current.clone()?;
+        let projects: Vec<serde_json::Value> = {
+            let g = shared.lock().ok()?;
+            serde_json::from_str(&g.sessions_json).ok()?
+        };
+        let pid = projects
+            .iter()
+            .find(|s| s.get("id").and_then(|v| v.as_str()) == Some(current.as_str()))
+            .and_then(|s| s.get("projectID").and_then(|v| v.as_str()))
+            .filter(|p| !p.is_empty())?
+            .to_string();
+        Some((current, pid))
+    }
+
+    /// Fetch the saved permissions of the project that owns `session`.
+    /// `projectID` comes from the session list snapshot; when the session is
+    /// not in it yet (fresh session, stale list) we fetch the session info.
+    async fn fetch_saved_permissions(
+        &mut self,
+        client: &oc_client::Client,
+        session: &str,
+        shared: &Arc<Mutex<Shared>>,
+    ) {
+        let project = match self.project_id_for_saved(shared) {
+            Some((_, pid)) => pid,
+            None => match client.session_info(session).await {
+                Ok(info) => info
+                    .get("projectID")
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                Err(e) => {
+                    log::warn!("session info for saved permissions {session}: {e}");
+                    String::new()
+                }
+            },
+        };
+        if project.is_empty() {
+            log::warn!("no projectID for session {session}: saving permissions unavailable");
+            set(shared, |s| {
+                s.saved_permissions_json = serde_json::json!({"error": "project unknown"}).to_string();
+                s.saved_permissions_project.clear();
+                s.saved_permissions_version += 1;
+            });
+            return;
+        }
+        let json = match client.saved_permissions(&project).await {
+            Ok(list) => {
+                let view: Vec<serde_json::Value> = list
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "id": p.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                            "action": p.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+                            "resource": p.get("resource").and_then(|v| v.as_str()).unwrap_or(""),
+                            "created": p.get("time").and_then(|t| t.get("created")).and_then(|v| v.as_u64()),
+                        })
+                    })
+                    .collect();
+                serde_json::Value::Array(view).to_string()
+            }
+            Err(e) => {
+                log::warn!("saved permissions of {project}: {e}");
+                serde_json::json!({"error": e}).to_string()
+            }
+        };
+        set(shared, |s| {
+            s.saved_permissions_project = project;
+            s.saved_permissions_json = json;
+            s.saved_permissions_version += 1;
+        });
     }
 
     fn start_sse(&mut self, client: oc_client::Client, tx: mpsc::UnboundedSender<WorkerMsg>) {
@@ -504,9 +744,10 @@ impl State {
             // truth; event payloads are only a wake-up call.
             self.refresh_dialogs(shared).await;
         } else {
-            if ev.kind == "session.idle" {
+            if ev.kind == "session.idle" || ev.kind == "session.compaction.ended" {
                 // Turn over: the settled message now carries tokens + timing,
-                // and the context window has its new size.
+                // and the context window has its new size. (A compaction's
+                // summary changes the context size too.)
                 self.stamp_last_tps().await;
                 self.refresh_session_meta(shared).await;
             }
@@ -581,10 +822,10 @@ impl State {
         self.publish_feed(shared);
     }
 
-    /// Fetch the session's project directory, primary agent and current
-    /// context-window size. Context size = the last settled assistant call's
-    /// prompt tokens (input + cache read/write — cached tokens still occupy
-    /// the window).
+    /// Fetch the session's project directory, primary agent, current model
+    /// and current context-window size. Context size = the last settled
+    /// assistant call's prompt tokens (input + cache read/write — cached
+    /// tokens still occupy the window).
     /// It only changes when a turn completes, so this runs on session open
     /// and on `session.idle`, not per event. Errors are tolerated: the
     /// header simply shows no figure until the next attempt.
@@ -593,6 +834,7 @@ impl State {
         let Some(current) = self.current.clone() else { return };
         let mut project_dir = String::new();
         let mut agent = None;
+        let mut model = None;
         let mut context_tokens = None;
         if let Ok(info) = client.session_info(&current).await {
             project_dir = info
@@ -606,6 +848,56 @@ impl State {
                 .and_then(|a| a.as_str())
                 .filter(|a| !a.is_empty())
                 .map(str::to_string);
+            // `model: {providerID, id, variant?}` → "providerID/id" (the
+            // variant is not shown in the composer word).
+            model = info
+                .get("model")
+                .and_then(|m| {
+                    let pid = m.get("providerID").and_then(|p| p.as_str()).unwrap_or("");
+                    let id = m.get("id").and_then(|i| i.as_str()).unwrap_or("");
+                    (pid != "" && id != "")
+                        .then(|| format!("{pid}/{id}"))
+                });
+        }
+        // Model picker entries for this location; refetched only when the
+        // directory changes (models are stable within a session).
+        if !project_dir.is_empty() && self.models_dir.as_deref() != Some(project_dir.as_str()) {
+            match client.list_models(&project_dir).await {
+                Ok(models) => {
+                    // Only chat models the server reports as enabled: the
+                    // picker should not offer embeddings or disabled ones.
+                    let view: Vec<serde_json::Value> = models
+                        .iter()
+                        .filter(|m| {
+                            let ty = m.get("type").and_then(|v| v.as_str()).unwrap_or("chat");
+                            let en = m.get("enabled");
+                            (ty == "chat" || ty == "") && !matches!(en, Some(serde_json::Value::Bool(false)))
+                        })
+                        .map(|m| {
+                            let variants: Vec<serde_json::Value> = m
+                                .get("variants")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .map(|v| serde_json::json!({
+                                            "id": v.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+                                        }))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            serde_json::json!({
+                                "id": m.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                                "providerID": m.get("providerID").and_then(|v| v.as_str()).unwrap_or(""),
+                                "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                                "variants": variants,
+                            })
+                        })
+                        .collect();
+                    self.feed.set_models(view);
+                    self.models_dir = Some(project_dir.clone());
+                }
+                Err(e) => log::warn!("model list of {project_dir}: {e}"),
+            }
         }
         if let Ok(ctx) = client.context(&current).await {
             // Newest first: the last assistant call with settled tokens IS
@@ -639,7 +931,9 @@ impl State {
         // A session-info fetch that carries no agent must not blank the
         // pill — the optimistic value from a mode switch stays plausible.
         let agent = agent.or_else(|| self.feed.feed.agent.clone());
-        self.feed.set_session_meta(project_dir, context_tokens, agent);
+        // Same for the model word: keep the optimistic value on a failed fetch.
+        let model = model.or_else(|| self.feed.feed.model.clone());
+        self.feed.set_session_meta(project_dir, context_tokens, agent, model);
         self.publish_feed(shared);
     }
 
@@ -710,6 +1004,7 @@ fn set(shared: &Arc<Mutex<Shared>>, f: impl FnOnce(&mut Shared)) {
 fn session_view(s: &Session) -> serde_json::Value {
     serde_json::json!({
         "id": s.id,
+        "projectID": s.project_id.clone().unwrap_or_default(),
         "title": s.display_title(),
         "directory": s.directory(),
         "model": s.model.as_ref().map(|m| m.to_string()),

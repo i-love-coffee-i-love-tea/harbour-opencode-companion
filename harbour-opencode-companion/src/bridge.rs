@@ -39,6 +39,42 @@ pub enum Cmd {
     SetAgent {
         agent: String,
     },
+    /// Switch the session's model (`provider_id`, `model_id`, optional
+    /// `variant`; empty variant = default).
+    SetModel {
+        provider_id: String,
+        model_id: String,
+        variant: String,
+    },
+    /// Create a session at `directory` (absolute path on the server) and
+    /// open it in the chat.
+    NewSession {
+        directory: String,
+    },
+    /// Rename a session (`PATCH /api/session/{id}` `{"title": …}`).
+    RenameSession {
+        id: String,
+        title: String,
+    },
+    /// Delete a session (and its children).
+    DeleteSession {
+        id: String,
+    },
+    /// Queue a compaction summary of the current session's history.
+    CompactSession,
+    /// Fetch the project list for the "new session" picker.
+    ListProjects,
+    /// Fetch the saved "always allow" permissions of the current session's
+    /// project (`GET /api/permission/saved?projectID=…`).
+    ListSavedPermissions,
+    /// Revoke one saved permission.
+    RemoveSavedPermission {
+        id: String,
+    },
+    /// Fetch the session's per-file diff (`GET …/diff`) for the diff page.
+    FetchSessionDiff {
+        sessionId: String,
+    },
     Interrupt,
     /// Answer a pending permission request (`decision`: once|always|reject;
     /// empty `message` = no note attached).
@@ -95,6 +131,21 @@ pub struct Shared {
     pub shell_output_text: String,
     /// Bumped on every finished viewer fetch.
     pub shell_output_version: u64,
+    /// Project list JSON for the "new session" picker (`{id, canonical, name?}`).
+    pub projects_json: String,
+    /// Saved permissions JSON of the current session's project, and the
+    /// project id it belongs to (empty while unknown).
+    pub saved_permissions_json: String,
+    pub saved_permissions_project: String,
+    pub saved_permissions_version: u64,
+    /// Session diff JSON (`[{file, patch, additions, deletions, status}]`)
+    /// and the session id it was fetched for (`diffVersion` bumps per fetch).
+    pub diff_json: String,
+    pub diff_session: String,
+    pub diff_version: u64,
+    /// Bumped whenever a session is opened or closed (the worker's
+    /// `open_session_into` / `close_current`); QML watches it to navigate.
+    pub open_version: u64,
 }
 
 /// The QObject exposed to QML as the `bridge` context property.
@@ -143,6 +194,56 @@ pub struct AppBridge {
     /// value arrives back through the feed (`feed.agent`).
     set_agent: qt_method!(fn set_agent(&self, agent: QString) {
         self.push(Cmd::SetAgent { agent: agent.to_string() });
+    }),
+
+    /// Switch the session's model. The current value arrives back through
+    /// the feed (`feed.model`).
+    set_model: qt_method!(fn set_model(&self, provider_id: QString, model_id: QString, variant: QString) {
+        self.push(Cmd::SetModel {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            variant: variant.to_string(),
+        });
+    }),
+
+    /// Create a session at `directory` and open it.
+    new_session: qt_method!(fn new_session(&self, directory: QString) {
+        self.push(Cmd::NewSession { directory: directory.to_string() });
+    }),
+
+    /// Rename a session.
+    rename_session: qt_method!(fn rename_session(&self, id: QString, title: QString) {
+        self.push(Cmd::RenameSession { id: id.to_string(), title: title.to_string() });
+    }),
+
+    /// Delete a session (and its children).
+    delete_session: qt_method!(fn delete_session(&self, id: QString) {
+        self.push(Cmd::DeleteSession { id: id.to_string() });
+    }),
+
+    /// Queue a compaction summary of the current session.
+    compact_session: qt_method!(fn compact_session(&self) {
+        self.push(Cmd::CompactSession);
+    }),
+
+    /// Fetch the project list for the "new session" picker.
+    list_projects: qt_method!(fn list_projects(&self) {
+        self.push(Cmd::ListProjects);
+    }),
+
+    /// Fetch the saved permissions of the current session's project.
+    list_saved_permissions: qt_method!(fn list_saved_permissions(&self) {
+        self.push(Cmd::ListSavedPermissions);
+    }),
+
+    /// Revoke one saved permission.
+    remove_saved_permission: qt_method!(fn remove_saved_permission(&self, id: QString) {
+        self.push(Cmd::RemoveSavedPermission { id: id.to_string() });
+    }),
+
+    /// Fetch the per-file diff of a session (diff page).
+    fetch_session_diff: qt_method!(fn fetch_session_diff(&self, session_id: QString) {
+        self.push(Cmd::FetchSessionDiff { sessionId: session_id.to_string() });
     }),
 
     interrupt: qt_method!(fn interrupt(&self) {
@@ -207,6 +308,9 @@ pub struct AppBridge {
             "sessionsVersion": guard.sessions_version,
             "feedVersion": guard.feed_version,
             "shellOutputVersion": guard.shell_output_version,
+            "savedPermissionsVersion": guard.saved_permissions_version,
+            "diffVersion": guard.diff_version,
+            "openVersion": guard.open_version,
         });
         QString::from(json.to_string().as_str())
     }),
@@ -238,6 +342,42 @@ pub struct AppBridge {
                     .as_str(),
             ),
             Err(_) => QString::from("{\"id\":\"\",\"text\":\"\"}"),
+        }
+    }),
+
+    /// Project list JSON for the "new session" picker.
+    projects_json: qt_method!(fn projects_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.projects_json.as_str()),
+            Err(_) => QString::from("[]"),
+        }
+    }),
+
+    /// Saved permissions of the current session's project: `{project, data}`
+    /// — `data` carries the error message when the fetch failed.
+    saved_permissions_json: qt_method!(fn saved_permissions_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(
+                serde_json::json!({ "project": g.saved_permissions_project.as_str(),
+                                    "data": g.saved_permissions_json.as_str() })
+                    .to_string()
+                    .as_str(),
+            ),
+            Err(_) => QString::from("{\"project\":\"\",\"data\":\"[]\"}"),
+        }
+    }),
+
+    /// Session diff payload `{session, data}` (fetch when `diffVersion`
+    /// changed). `data` is the JSON array of FileDiff.Info or an error object.
+    diff_json: qt_method!(fn diff_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(
+                serde_json::json!({ "session": g.diff_session.as_str(),
+                                    "data": g.diff_json.as_str() })
+                    .to_string()
+                    .as_str(),
+            ),
+            Err(_) => QString::from("{\"session\":\"\",\"data\":\"[]\"}"),
         }
     }),
 

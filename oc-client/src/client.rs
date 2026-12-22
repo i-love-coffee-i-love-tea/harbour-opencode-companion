@@ -3,12 +3,26 @@
 //! Endpoints used (verified against server 2.4.4, incl. its `/openapi.json`):
 //! - `GET  /api/info`                    — server identity / health
 //! - `GET  /api/session`                 — session list (`{data:[Session]}`)
+//! - `POST /api/session`                 — create a session at a directory
+//! - `PATCH /api/session/{id}`           — rename (`{"title": …}`)
+//! - `DELETE /api/session/{id}`          — delete a session (children too)
 //! - `GET  /api/session/{id}/message`    — message history, paginated
 //!   (`limit` is capped at 200 server-side; follow `cursor.next` — the
 //!   cursor must NOT be combined with `order`, and must be percent-encoded)
 //! - `POST /api/session/{id}/prompt`     — send a prompt (`{"text": …}`)
 //! - `POST /api/session/{id}/agent`      — switch the agent (`{"agent": …}`;
 //!   the plan/build mode switch — the prompt body carries no agent field)
+//! - `POST /api/session/{id}/model`      — switch the model
+//!   (`{"model": {"providerID", "id", "variant"?}}`, 204)
+//! - `GET  /api/model`                   — models at a location
+//!   (`location[directory]=…` → `{location, data: [Model.Info]}`)
+//! - `POST /api/session/{id}/compact`    — queue a compaction summary
+//! - `GET  /api/session/{id}/diff`       — per-file diffs of the session's
+//!   turns (`{data: [FileDiff.Info]}`: file, patch, additions, deletions, status)
+//! - `GET  /api/project`                 — projects known to the server (bare array)
+//! - `GET  /api/permission/saved`        — saved "always allow" permissions
+//!   (`projectID` query → `{data: [PermissionSaved.Info]}`)
+//! - `DELETE /api/permission/saved/{id}` — revoke a saved permission
 //! - `POST /api/session/{id}/interrupt`  — stop the running turn
 //! - `GET  /api/event`                   — SSE event stream
 //! - `GET  /api/session/{id}/permission` — pending permission requests
@@ -323,6 +337,132 @@ impl Client {
             &serde_json::json!({"agent": agent}),
         )
         .await
+    }
+
+    /// `POST /api/session/{id}/model` — switch the session's model
+    /// (`Model.Ref`: `providerID` + `id`, optional `variant`). 204 on OK.
+    pub async fn switch_model(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        variant: Option<&str>,
+    ) -> Result<(), String> {
+        let mut model = serde_json::json!({"providerID": provider_id, "id": model_id});
+        if let Some(v) = variant.filter(|v| !v.is_empty()) {
+            model["variant"] = serde_json::json!(v);
+        }
+        self.post_status(
+            &format!("/api/session/{}/model", urlencode(session_id)),
+            &serde_json::json!({"model": model}),
+        )
+        .await
+    }
+
+    /// `GET /api/model?location[directory]=…` — chat-capable models at a
+    /// location (`Model.Info`: `id`, `providerID`, `name`, `variants[]`, …).
+    /// Kept as raw JSON: unknown fields never break the picker.
+    pub async fn list_models(&self, directory: &str) -> Result<Vec<serde_json::Value>, String> {
+        let path = format!("/api/model?location[directory]={}", urlencode(directory));
+        let value = self.get_value(&path).await?;
+        Ok(unwrap_data(value)
+            .as_array()
+            .map(|a| a.to_vec())
+            .unwrap_or_default())
+    }
+
+    /// `POST /api/session` — create a session at the given directory.
+    /// Returns the new session's id; `data.location.directory` etc. are
+    /// ignored here (the caller refetches the session list).
+    pub async fn create_session(&self, directory: &str) -> Result<String, String> {
+        let url = format!("{}/api/session", self.base);
+        let resp = self
+            .send(self.http.post(&url).json(&serde_json::json!({
+                "location": {"directory": directory}
+            })))
+            .send()
+            .await
+            .map_err(|e| format!("create session: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("create session: HTTP {status}: {}", truncate(&text, 200)));
+        }
+        let value: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("create session: bad JSON: {e}"))?;
+        unwrap_data(value)
+            .get("id")
+            .and_then(|i| i.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| "create session: response has no id".to_string())
+    }
+
+    /// `PATCH /api/session/{id}` — rename (`{"title": …}`; the v2 spec has
+    /// no separate rename route).
+    pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<(), String> {
+        let path = format!("/api/session/{}", urlencode(session_id));
+        let url = format!("{}{path}", self.base);
+        let resp = self
+            .send(self.http.patch(&url).json(&serde_json::json!({"title": title})))
+            .send()
+            .await
+            .map_err(|e| format!("PATCH {path}: {e}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            let text = resp.text().await.unwrap_or_default();
+            Err(format!("PATCH {path}: HTTP {status}: {}", truncate(&text, 200)))
+        }
+    }
+
+    /// `DELETE /api/session/{id}` — delete a session (and its children).
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        self.delete_status(&format!("/api/session/{}", urlencode(session_id)))
+            .await
+    }
+
+    /// `POST /api/session/{id}/compact` — queue a compaction summary of the
+    /// session's history before the next model call.
+    pub async fn compact_session(&self, session_id: &str) -> Result<(), String> {
+        self.post_status(
+            &format!("/api/session/{}/compact", urlencode(session_id)),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// `GET /api/project` — projects known to the server (bare array of
+    /// `{id, canonical, name?}`).
+    pub async fn list_projects(&self) -> Result<Vec<serde_json::Value>, String> {
+        let value = self.get_value("/api/project").await?;
+        Ok(unwrap_data(value)
+            .as_array()
+            .map(|a| a.to_vec())
+            .unwrap_or_default())
+    }
+
+    /// `GET /api/permission/saved?projectID=…` — saved "always allow"
+    /// permissions of one project (`PermissionSaved.Info`: id, projectID,
+    /// action, resource, time{created,updated}).
+    pub async fn saved_permissions(&self, project_id: &str) -> Result<Vec<serde_json::Value>, String> {
+        let path = format!("/api/permission/saved?projectID={}", urlencode(project_id));
+        self.get_json(&path).await
+    }
+
+    /// `DELETE /api/permission/saved/{id}` — revoke a saved permission.
+    pub async fn remove_saved_permission(&self, id: &str) -> Result<(), String> {
+        self.delete_status(&format!("/api/permission/saved/{}", urlencode(id)))
+            .await
+    }
+
+    /// `GET /api/session/{id}/diff` — per-file diffs of the session's turns
+    /// (`FileDiff.Info`: file, patch, additions, deletions, status).
+    pub async fn session_diff(&self, session_id: &str) -> Result<Vec<serde_json::Value>, String> {
+        self.get_json(&format!("/api/session/{}/diff", urlencode(session_id)))
+            .await
     }
 
     /// `POST /api/session/{id}/interrupt` — stop the running turn.
@@ -655,5 +795,190 @@ mod tests {
         assert_eq!(delta.assistant_message_id(), Some("msg_1"));
 
         assert!(results[2].is_err(), "the bad frame errors on its own");
+    }
+}#[cfg(test)]
+mod ext_tests {
+    use std::sync::Arc;
+    use std::sync::Mutex as StdMutex;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Captured request: method + path (with query) + body.
+    #[derive(Clone, Debug)]
+    pub struct Hit {
+        pub method: String,
+        pub path: String,
+        pub body: String,
+    }
+
+    /// Tiny HTTP/1.0 test server: replies with the canned status/body per
+    /// route prefix and records every request the client makes.
+    pub struct MockServer {
+        pub hits: Arc<StdMutex<Vec<Hit>>>,
+        pub addr: String,
+    }
+
+    pub fn spawn_mock(routes: Vec<(&'static str, u16, &'static str)>) -> MockServer {
+        let hits = Arc::new(StdMutex::new(Vec::new()));
+        let hits2 = hits.clone();
+        let addr_cell = Arc::new(StdMutex::new(String::new()));
+        let addr2 = addr_cell.clone();
+        let routes: Vec<(&'static str, u16, String)> = routes
+            .into_iter()
+            .map(|(p, s, b)| (p, s, b.to_string()))
+            .collect();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                *addr2.lock().unwrap() = listener.local_addr().unwrap().to_string();
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { break };
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let mut lines = raw.split("\r\n");
+                    let first = lines.next().unwrap_or("");
+                    let mut parts = first.split(' ');
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+                    let mut body = String::new();
+                    let mut content_len = 0usize;
+                    for l in lines.clone() {
+                        if l.is_empty() { break }
+                        if let Some(rest) = l.to_lowercase().strip_prefix("content-length:") {
+                            content_len = rest.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let header_end = raw.find("\r\n\r\n").map(|i| i + 4).unwrap_or(raw.len());
+                    body = raw[header_end..].to_string();
+                    // content may arrive in more than one read
+                    while body.len() < content_len {
+                        let m = sock.read(&mut buf).await.unwrap_or(0);
+                        if m == 0 { break }
+                        body.push_str(&String::from_utf8_lossy(&buf[..m]));
+                    }
+                    hits2.lock().unwrap().push(Hit { method: method.clone(), path: path.clone(), body });
+                    let (status, resp) = routes
+                        .iter()
+                        .find(|(p, _, _)| path.starts_with(*p))
+                        .map(|(_, s, b)| (*s, b.as_str()))
+                        .unwrap_or((404, "not found"));
+                    let out = if resp.is_empty() {
+                        format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n")
+                    } else {
+                        format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp}", resp.len())
+                    };
+                    let _ = sock.write_all(out.as_bytes()).await;
+                }
+            });
+        });
+        // wait for the listener to be ready
+        for _ in 0..200 {
+            let a = addr_cell.lock().unwrap().clone();
+            if !a.is_empty() {
+                return MockServer { hits, addr: a };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("mock server did not start");
+    }
+
+    #[test]
+    fn ext_models_switch_model() {
+        let m = spawn_mock(vec![(
+            "/api/model",
+            200,
+            "{\"location\":{\"directory\":\"/x\"},\"data\":[{\"id\":\"m1\",\"providerID\":\"p1\",\"name\":\"M1\",\"variants\":[{\"id\":\"low\"}],\"enabled\":true}]}",
+        ), (
+            "/api/session/ses_1/model",
+            204,
+            "",
+        )]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let models = c.list_models("/x").await.unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0]["id"], "m1");
+            c.switch_model("ses_1", "p1", "m1", None).await.unwrap();
+            c.switch_model("ses_1", "p1", "m1", Some("high")).await.unwrap();
+        });
+        let hits = m.hits.lock().unwrap();
+        let h = hits.iter().find(|h| h.path.starts_with("/api/model")).unwrap();
+        assert_eq!(h.method, "GET");
+        assert!(h.path.contains("location[directory]=%2Fx"), "query encoded: {}", h.path);
+        let posts: Vec<_> = hits.iter().filter(|h| h.path == "/api/session/ses_1/model").collect();
+        assert_eq!(posts.len(), 2);
+        let b0: serde_json::Value = serde_json::from_str(&posts[0].body).unwrap();
+        assert_eq!(b0, serde_json::json!({"model": {"providerID": "p1", "id": "m1"}}));
+        let b1: serde_json::Value = serde_json::from_str(&posts[1].body).unwrap();
+        assert_eq!(b1, serde_json::json!({"model": {"providerID": "p1", "id": "m1", "variant": "high"}}));
+    }
+
+    #[test]
+    fn ext_session_create_rename_delete_compact() {
+        let m = spawn_mock(vec![
+            ("/api/session", 200, "{\"data\":{\"id\":\"ses_new\",\"location\":{\"directory\":\"/x\"}}}"),
+            ("/api/session/ses_new", 200, "{\"data\":{\"id\":\"ses_new\"}}"),
+            ("/api/session/ses_new/compact", 200, "{\"data\":{\"id\":\"m\"}}"),
+        ]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let id = c.create_session("/x").await.unwrap();
+            assert_eq!(id, "ses_new");
+            c.rename_session("ses_new", "My title").await.unwrap();
+            c.compact_session("ses_new").await.unwrap();
+            c.delete_session("ses_new").await.unwrap();
+        });
+        let hits = m.hits.lock().unwrap();
+        let post = hits.iter().find(|h| h.method == "POST" && h.path == "/api/session").unwrap();
+        let b: serde_json::Value = serde_json::from_str(&post.body).unwrap();
+        assert_eq!(b, serde_json::json!({"location": {"directory": "/x"}}));
+        let patch = hits.iter().find(|h| h.method == "PATCH").unwrap();
+        assert_eq!(patch.path, "/api/session/ses_new");
+        let pb: serde_json::Value = serde_json::from_str(&patch.body).unwrap();
+        assert_eq!(pb, serde_json::json!({"title": "My title"}));
+        let comp = hits.iter().find(|h| h.path == "/api/session/ses_new/compact").unwrap();
+        assert_eq!(comp.method, "POST");
+        let del = hits.iter().find(|h| h.method == "DELETE").unwrap();
+        assert_eq!(del.path, "/api/session/ses_new");
+    }
+
+    #[test]
+    fn ext_projects_saved_perms_and_diff() {
+        let m = spawn_mock(vec![
+            ("/api/project", 200, "[{\"id\":\"pr1\",\"canonical\":\"/x\"}]"),
+            ("/api/permission/saved", 200, "{\"data\":[{\"id\":\"ps1\",\"projectID\":\"pr1\",\"action\":\"bash\",\"resource\":\"ls\"}]}"),
+            ("/api/permission/saved/ps1", 200, "{\"data\":{}}"),
+            ("/api/session/ses_1/diff", 200, "{\"data\":[{\"file\":\"a.rs\",\"patch\":\"@@\\n+p\",\"additions\":1,\"deletions\":0,\"status\":\"modified\"}]}"),
+        ]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let projs = c.list_projects().await.unwrap();
+            assert_eq!(projs.len(), 1);
+            assert_eq!(projs[0]["canonical"], "/x");
+            let saved = c.saved_permissions("pr1").await.unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0]["action"], "bash");
+            c.remove_saved_permission("ps1").await.unwrap();
+            let diff = c.session_diff("ses_1").await.unwrap();
+            assert_eq!(diff.len(), 1);
+            assert_eq!(diff[0]["file"], "a.rs");
+            assert_eq!(diff[0]["status"], "modified");
+        });
+        let hits = m.hits.lock().unwrap();
+        let saved = hits.iter().find(|h| h.path.starts_with("/api/permission/saved")).unwrap();
+        assert!(saved.path.contains("projectID=pr1"), "{}", saved.path);
+        let del = hits.iter().find(|h| h.method == "DELETE").unwrap();
+        assert_eq!(del.path, "/api/permission/saved/ps1");
+        let d = hits.iter().find(|h| h.path == "/api/session/ses_1/diff").unwrap();
+        assert_eq!(d.method, "GET");
     }
 }

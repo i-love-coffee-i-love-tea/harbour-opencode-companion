@@ -70,6 +70,10 @@ impl SessionTime {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Session {
     pub id: String,
+    /// Project owning the session (`Session.Info.projectID`) — used to look
+    /// up the saved-permission rules of the session's project.
+    #[serde(rename = "projectID", default)]
+    pub project_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]

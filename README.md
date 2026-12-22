@@ -4,17 +4,22 @@ Native Sailfish OS client for the [opencode](https://opencode.ai) server.
 The opencode engine always runs on your computer (`opencode serve`); the
 phone is a thin monitor and chat client:
 
-- **Sessions** — everything the server knows, live-updated.
+- **Sessions** — everything the server knows, live-updated; create new
+  sessions from the server's project list, long-press to rename or delete.
 - **Chat** — watch the agent work as it works: streamed text, reasoning and
   tool calls arrive over SSE; send prompts and stop runs from the phone.
-  Markdown renders rich (tables scroll horizontally when wide), and a
-  composer pill flips the session between opencode's **plan** and **build**
-  modes.
+  Markdown renders rich (tables scroll horizontally when wide); the composer
+  shows the session's mode word (a tap flips between **plan** and **build**)
+  and model word (a tap opens the model picker, variants included). The
+  header has **Compact** and **Changes** (the session diff page) links.
+- **Saved permissions** — review and revoke the "always allow" rules the
+  project remembers.
 - **Connection** — point the app at any `opencode serve` instance on your
   LAN (Basic auth, the password `opencode serve` prints at startup).
 
-v1 scope: monitor + chat. No permission-approval UI yet (approvals happen
-on the computer or via the server's own configuration).
+v1 scope: monitor + chat. Permission and form prompts asked by the agent are
+answered from the phone; "always allow" rules can be reviewed and revoked in
+the Saved permissions page.
 
 ## Architecture
 
@@ -102,10 +107,20 @@ Verified live against opencode server 2.4.4:
 
 - `GET /api/info` — identity/health (also the connection test)
 - `GET /api/session` — session list, `{data: [...]}` envelope
+- `POST /api/session` — create a session at a directory (`{"location": {"directory": …}}`)
+- `PATCH /api/session/{id}` — rename (`{"title": …}`)
+- `DELETE /api/session/{id}` — delete a session (and its children)
 - `GET /api/session/{id}/message` — history
 - `POST /api/session/{id}/prompt` — `{"text": ...}`
 - `POST /api/session/{id}/agent` — `{"agent": "plan"|"build"}` (mode switch;
   the prompt body itself carries no agent — it is session state)
+- `POST /api/session/{id}/model` — `{"model": {"providerID", "id", "variant"?}}`
+- `GET /api/model?location[directory]=…` — chat models at a location
+- `POST /api/session/{id}/compact` — queue a compaction summary
+- `GET /api/session/{id}/diff` — per-file diffs of the session's turns
+- `GET /api/project` — projects known to the server
+- `GET /api/permission/saved?projectID=…` — saved "always allow" rules
+- `DELETE /api/permission/saved/{id}` — revoke a saved rule
 - `POST /api/session/{id}/interrupt` — stop the running turn
 - `GET /api/event` — SSE stream (`data: {json}` frames + `: heartbeat`s)
 

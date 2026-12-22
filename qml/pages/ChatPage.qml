@@ -9,9 +9,11 @@ Page {
     property string currentTitle: ""
     // Feed snapshot: { messages: [{id, role, model, created, live, parts:[...]}],
     //                  busy, note, unknown_events, permissions: [], forms: [],
-    //                  agent }
+    //                  agent, model, models: [{id, providerID, name,
+    //                  variants: [{id}]}], jobs: [] }
     property var feed: ({ messages: [], busy: false, note: null, unknown_events: 0,
-                          permissions: [], forms: [], agent: null })
+                          permissions: [], forms: [], jobs: [], agent: null,
+                          model: null, models: [] })
     property int feedVersion: -1
     // Stick-to-bottom while the agent streams; cleared when the user
     // scrolls up, restored when they scroll back to the end.
@@ -47,6 +49,11 @@ Page {
     /// An agent (plan/build mode) switch is in flight — blocks double taps;
     /// cleared by the next feed update (the switch publishes either way).
     property bool modeBusy: false
+    /// A model switch is in flight — same pattern.
+    property bool modelBusy: false
+    /// Model picker dialog state (shown while tapping the model word).
+    property bool modelDlgShown: false
+    /// Last model-switch/compat result note is the feed's own `note`.
     /// Flat render rows for the form dialog — one control per row, see
     /// `rebuildFormRows`.
     property var formRows: []
@@ -275,6 +282,60 @@ Page {
     /// primary agents); any other agent switches to plan first.
     function nextMode() {
         return page.currentMode() === "plan" ? "build" : "plan"
+    }
+
+    /// Current model as "providerID/id" (`feed.model`), and the short word
+    /// shown in the composer: the model id without the provider prefix and
+    /// without the "-free" suffix-free plain id (opencode shows the bare
+    /// model name, e.g. "deepseek-v4.1-flash").
+    function currentModel() {
+        return page.feed.model || ""
+    }
+    function modelWord() {
+        var m = page.currentModel()
+        var i = m.indexOf("/")
+        m = i >= 0 ? m.substring(i + 1) : m
+        // Keep the composer word short: a 24-char cap with an ellipsis (a
+        // Label elided against its own implicitWidth would be a binding loop).
+        if (m.length > 22) m = m.substring(0, 21) + "…"
+        return m
+    }
+    /// Split "providerID/id" into parts for the picker's highlight + matching.
+    function modelProvider() {
+        var m = page.currentModel()
+        var i = m.indexOf("/")
+        return i >= 0 ? m.substring(0, i) : ""
+    }
+    function modelId() {
+        var m = page.currentModel()
+        var i = m.indexOf("/")
+        return i >= 0 ? m.substring(i + 1) : m
+    }
+    /// Find the picker entry matching the current model (null if unknown).
+    function currentModelEntry() {
+        var list = page.feed.models || []
+        var pid = page.modelProvider(), mid = page.modelId()
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].providerID === pid && list[i].id === mid) return list[i]
+        }
+        return null
+    }
+    /// Pick a model from the picker: entry + optional variant. Closes the
+    /// dialog and publishes the request; the feed's `model` updates on OK.
+    function pickModel(entry, variant) {
+        if (!entry || page.modelBusy) return
+        page.modelBusy = true
+        page.closeModelPicker()
+        bridge.set_model(entry.providerID || "", entry.id || "", variant || "")
+    }
+    function openModelPicker() {
+        if ((page.feed.models || []).length === 0) return
+        page.modelDlgShown = true
+        modelDialog.open()
+    }
+    function closeModelPicker() {
+        page.modelDlgShown = false
+        modelDialog.close()
     }
 
     function fmtTime(ms) {
@@ -586,6 +647,41 @@ Page {
                 elide: Text.ElideMiddle
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
+            }
+
+            // Session actions as small text links under the path: compact
+            // the context (POST …/compact) and open the session diff page.
+            Row {
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                x: Theme.horizontalPageMargin
+                spacing: Theme.paddingLarge
+
+                Label {
+                    text: "Compact"
+                    color: Theme.highlightColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    font.bold: true
+                    opacity: page.feed.busy ? 0.5 : 1.0
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: !page.feed.busy
+                        onClicked: bridge.compact_session()
+                    }
+                }
+
+                Label {
+                    text: "Changes"
+                    color: Theme.highlightColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    font.bold: true
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: pageStack.push(Qt.resolvedUrl("DiffPage.qml"),
+                                                  { sessionId: page.sessionId })
+                    }
+                }
             }
 
             // Server-side error / notice; replaced by the next note, cleared
@@ -1155,10 +1251,37 @@ Page {
                 }
             }
 
+            // Model word: the session's current model (bare model id, e.g.
+            // "deepseek-v4.1-flash"), dim. A tap opens the model picker
+            // (POST …/session/{id}/model). Hidden until known.
+            Item {
+                id: modelWord
+                anchors.verticalCenter: parent.verticalCenter
+                visible: page.modelWord().length > 0 && (page.feed.models || []).length > 0
+                opacity: page.modelBusy ? 0.4 : 1.0
+                width: modelLabel.width + Theme.paddingSmall
+                height: Math.max(modelLabel.height, Theme.itemSizeExtraSmall)
+
+                Label {
+                    id: modelLabel
+                    anchors.centerIn: parent
+                    text: page.modelWord()
+                    color: Theme.secondaryHighlightColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !page.modelBusy && !page.feed.busy
+                    onClicked: page.openModelPicker()
+                }
+            }
+
             TextField {
                 id: inputField
                 width: composerRow.width - sendBtn.width - parent.spacing
                        - (modePill.visible ? modePill.width + parent.spacing : 0)
+                       - (modelWord.visible ? modelWord.width + parent.spacing : 0)
                 placeholderText: page.feed.busy ? "Agent is working…" : "Message"
                 EnterKey.onClicked: page.send()
             }
@@ -1548,6 +1671,124 @@ Page {
         }
     }
 
+    // ---- model picker dialog -----------------------------------------------------
+    // Feed carries `models` (chat models at the session's location, each
+    // `{id, providerID, name, variants: [{id}]}`) and `model` (current,
+    // "providerID/id"). Dialog role is a Page-stack item, so it blocks scrolling
+    // of the page behind it (Silica standard).
+    //
+    // Long list -> a plain Column inside a Flickable with contentHeight:
+    // Dialogs in Silica do not scroll their content by themselves.
+
+    Dialog {
+        id: modelDialog
+
+        // Dialog content: a capped scrolling list (the model list can be
+        // long — 20+ providers × models on a real server).
+        onDone: page.modelDlgShown = false
+
+        Flickable {
+            id: modelFlick
+            width: parent.width
+            height: Math.min(contentCol.height, 700)
+            contentHeight: contentCol.height
+            clip: true
+            flickableDirection: Flickable.VerticalFlick
+
+            Column {
+                id: contentCol
+                width: parent.width
+
+                DialogHeader {
+                    title: "Model"
+                    acceptText: ""
+                    cancelText: ""
+                }
+
+                Repeater {
+                    model: page.feed.models || []
+                    delegate: Column {
+                        width: parent.width
+                        // Capture the entry (Qt 5.6: a nested Repeater
+                        // shadows `modelData` — the variant delegate must read
+                        // the model through this property, and its own item
+                        // via an id).
+                        property var entry: modelData
+
+                        // Entry: name + provider hint; tapping selects the
+                        // model with no variant (server default). The variant
+                        // chips below pick a specific variant instead.
+                        Item {
+                            width: parent.width
+                            height: entryCol.height + 2 * Theme.paddingSmall
+
+                            Column {
+                                id: entryCol
+                                x: Theme.horizontalPageMargin
+                                width: parent.width - 2 * Theme.horizontalPageMargin
+                                y: Theme.paddingSmall
+                                spacing: Theme.paddingSmall / 2
+
+                                Label {
+                                    id: entryLabel
+                                    x: 0
+                                    text: entry.name || entry.id || ""
+                                    elide: Text.ElideRight
+                                    color: page.modelProvider() === entry.providerID
+                                           && page.modelId() === entry.id
+                                           ? Theme.highlightColor
+                                           : Theme.primaryColor
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    font.bold: page.modelProvider() === entry.providerID
+                                               && page.modelId() === entry.id
+                                    width: parent.width
+                                }
+
+                                Label {
+                                    x: 0
+                                    visible: (entry.providerID || "").length > 0
+                                             && (entry.providerID || "") !== "opencode"
+                                    text: entry.providerID || ""
+                                    color: Theme.secondaryColor
+                                    font.pixelSize: Theme.fontSizeExtraSmall
+                                    opacity: 0.7
+                                }
+
+                                Row {
+                                    spacing: Theme.paddingMedium
+                                    visible: (entry.variants || []).length > 0
+                                    width: parent.width
+                                    // Variants: horizontal chips, tap to pick
+                                    // the variant instead of the default.
+                                    Repeater {
+                                        model: entry.variants || []
+                                        delegate: Label {
+                                            property var variant: modelData
+                                            text: variant.id || ""
+                                            color: Theme.highlightColor
+                                            font.pixelSize: Theme.fontSizeExtraSmall
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                onClicked: page.pickModel(entry,
+                                                                          variant.id || "")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: page.pickModel(entry, "")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Scroll-to-end, deferred one frame so the re-assigned model has laid
     // out. (Qt.callLater is not available on this Qt.)
     Timer {
@@ -1567,7 +1808,7 @@ Page {
     Timer {
         interval: 250
         running: page.status === PageStatus.Active
-                 || page.permDlgShown || page.formDlgShown
+                 || page.permDlgShown || page.formDlgShown || page.modelDlgShown
         repeat: true
         onTriggered: {
             var s
@@ -1595,6 +1836,7 @@ Page {
             page.feedVersion = s.feedVersion
             page.feed = feed
             page.modeBusy = false
+            page.modelBusy = false
             page.applyMessages(feed.messages)
             var note = feed.note || ""
             if (note !== page.lastNote) {
