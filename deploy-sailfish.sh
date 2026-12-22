@@ -150,10 +150,17 @@ DBUS_SESSION_BUS_ADDRESS="\$BUS" dbus-send --session \
     int32:-1 >/dev/null 2>&1 || true
 EOF
 
-# 6. Wait briefly for the install to happen (user confirms the prompt)
-echo "Waiting up to 20s for the install to complete..."
+# 6. Wait for the install to happen (user confirms the prompt).
+# A locked phone cannot show the prompt, so allow more time in that case.
+if [ "$PHONE_LOCKED" = "yes" ]; then
+    WAIT_SECONDS=60
+    echo "Phone is locked — unlock it and tap the install prompt. Waiting up to ${WAIT_SECONDS}s..."
+else
+    WAIT_SECONDS=20
+    echo "Waiting up to ${WAIT_SECONDS}s for the install to complete..."
+fi
 INSTALLED=0
-for _ in $(seq 1 20); do
+for _ in $(seq 1 "$WAIT_SECONDS"); do
     sleep 1
     NOW="$(ssh "$TARGET_HOST" "rpm -q --qf '%{INSTALLTIME}' $APP_NAME 2>/dev/null || true")"
     if [ -n "$NOW" ] && [ "$NOW" != "$INSTALLED_BEFORE" ]; then
@@ -165,7 +172,7 @@ done
 if [ "$INSTALLED" = "1" ]; then
     echo "=== SUCCESS: $APP_NAME was installed on $TARGET_HOST ==="
 else
-    echo "=== Install NOT confirmed within 20s ==="
+    echo "=== Install NOT confirmed within ${WAIT_SECONDS}s ==="
     if [ "$PHONE_LOCKED" = "yes" ]; then
         echo "The phone is locked — unlock it and tap the install notification/prompt."
     elif [ -n "$INSTALLED_BUILD" ]; then
