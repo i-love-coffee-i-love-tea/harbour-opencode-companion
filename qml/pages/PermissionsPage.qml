@@ -30,6 +30,9 @@ Page {
     property bool loaded: false
     /// The fetch never answered (e.g. disconnected): stop showing "loading".
     property bool loadTimedOut: false
+    /// Single dim level for secondary content on this page (audit: no
+    /// scattered opacity magic numbers).
+    readonly property real dimOpacity: 0.7
 
     function fmtDate(ms) {
         if (!ms) return ""
@@ -96,7 +99,7 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: "Refresh"
+                text: qsTr("Refresh")
                 onClicked: bridge.list_saved_permissions()
             }
         }
@@ -109,14 +112,13 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "Saved permissions"
+                title: qsTr("Saved permissions")
                 description: {
                     if (page.errorText.length > 0) return page.errorText
                     if (!page.loaded)
-                        return page.loadTimedOut ? "could not load" : "loading…"
-                    if (page.saved.length === 0) return "none"
-                    return page.saved.length + (page.saved.length === 1
-                                                ? " rule" : " rules")
+                        return page.loadTimedOut ? qsTr("could not load") : qsTr("loading…")
+                    if (page.saved.length === 0) return qsTr("none")
+                    return qsTr("%n rule", "", page.saved.length)
                 }
             }
 
@@ -135,7 +137,7 @@ Page {
                 visible: page.loaded && page.errorText.length === 0 && page.saved.length === 0
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                text: "No rules saved yet. \"Always allow\" answers from the\npermission dialog are remembered here."
+                text: qsTr("No rules saved yet. \"Always allow\" answers from the\npermission dialog are remembered here.")
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
@@ -146,7 +148,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 spacing: Theme.paddingMedium
-                opacity: 0.7
+                opacity: page.dimOpacity
 
                 BusyIndicator {
                     running: visible
@@ -157,8 +159,8 @@ Page {
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
                     text: page.loadTimedOut
-                          ? "Loading failed — pull down to retry."
-                          : "Loading saved permissions…"
+                          ? qsTr("Loading failed — pull down to retry.")
+                          : qsTr("Loading saved permissions…")
                     wrapMode: Text.Wrap
                     color: Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeSmall
@@ -199,10 +201,10 @@ Page {
                         Label {
                             width: parent.width
                             visible: text.length > 0
-                            text: "since " + page.fmtDate(modelData.created || 0)
+                            text: qsTr("since %1").arg(page.fmtDate(modelData.created || 0))
                             color: Theme.secondaryColor
                             font.pixelSize: Theme.fontSizeExtraSmall
-                            opacity: 0.8
+                            opacity: page.dimOpacity
                         }
                     }
 
@@ -218,7 +220,16 @@ Page {
                         height: Theme.itemSizeExtraSmall
                         enabled: page.revoking !== modelData.id
                         opacity: page.revoking === modelData.id ? 0.4 : 1.0
-                        onClicked: page.revoke(modelData.id)
+                        // Remorse guard: revoke is immediate and silent, so
+                        // confirm it (same pattern as the session delete).
+                        onClicked: {
+                            var permissionId = modelData.id
+                            remorsePopup.trigger(qsTr("Revoke"),
+                                                 "image://theme/icon-m-delete",
+                                                 function () {
+                                                     page.revoke(permissionId)
+                                                 })
+                        }
                     }
                 }
             }

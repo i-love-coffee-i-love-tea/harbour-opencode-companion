@@ -8,6 +8,9 @@ Page {
     property var sessions: []
     property int sessionsVersion: -1
     property string detail: ""
+    /// Single dim level for secondary content on this page (audit: no
+    /// scattered opacity magic numbers).
+    readonly property real dimOpacity: 0.7
 
     // ---- "agent working" spinner -------------------------------------------
     // Same braille frames and 80 ms interval as the opencode CLI
@@ -132,36 +135,36 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "Sessions"
+                title: qsTr("Sessions")
                 description: page.detail
             }
         }
 
         PullDownMenu {
             MenuItem {
-                text: "New session"
+                text: qsTr("New session")
                 onClicked: page.openNewSession()
             }
             MenuItem {
-                text: "Saved permissions"
+                text: qsTr("Saved permissions")
                 enabled: page.sessions.length > 0
                 onClicked: pageStack.push(Qt.resolvedUrl("PermissionsPage.qml"),
                                           { sessionId: page.sessions[0].id })
             }
             MenuItem {
-                text: "Refresh"
+                text: qsTr("Refresh")
                 onClicked: bridge.refresh_sessions()
             }
             MenuItem {
-                text: "Statistics"
+                text: qsTr("Statistics")
                 onClicked: pageStack.push(Qt.resolvedUrl("StatsPage.qml"))
             }
             MenuItem {
-                text: "Automations"
+                text: qsTr("Automations")
                 onClicked: pageStack.push(Qt.resolvedUrl("AutomationsPage.qml"))
             }
             MenuItem {
-                text: "Disconnect"
+                text: qsTr("Disconnect")
                 onClicked: {
                     bridge.disconnect_server()
                     pageStack.replace(Qt.resolvedUrl("ConnectionPage.qml"))
@@ -185,14 +188,14 @@ Page {
             // neighbouring rows' content.)
             menu: ContextMenu {
                 MenuItem {
-                    text: "Rename"
+                    text: qsTr("Rename")
                     onClicked: page.openRename(modelData.id, modelData.title)
                 }
                 MenuItem {
-                    text: "Delete"
+                    text: qsTr("Delete")
                     onClicked: {
                         var sid = modelData.id
-                        item.remorseAction("Delete", function () {
+                        item.remorseAction(qsTr("Delete"), function () {
                             bridge.delete_session(sid)
                             page.sessionsVersion = -1
                         })
@@ -237,7 +240,7 @@ Page {
 
                 Label {
                     width: parent.width
-                    text: (modelData.busy ? page.spinnerFrame + " agent working   " : "") + (modelData.directory || "")
+                    text: (modelData.busy ? page.spinnerFrame + " " + qsTr("agent working") + "   " : "") + (modelData.directory || "")
                     elide: Text.ElideMiddle
                     color: modelData.busy ? Theme.highlightColor : Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeExtraSmall
@@ -264,7 +267,7 @@ Page {
             height: visible ? implicitHeight : 0
             visible: page.sessions.length === 0
             horizontalAlignment: Text.AlignHCenter
-            text: "No sessions yet. Start one from the computer, or open a\nchat and send a message."
+            text: qsTr("No sessions yet. Start one from the computer, or open a\nchat and send a message.")
             color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeSmall
             wrapMode: Text.Wrap
@@ -284,17 +287,17 @@ Page {
             width: parent.width
 
             DialogHeader {
-                title: "Rename session"
-                acceptText: "Rename"
-                cancelText: "Cancel"
+                title: qsTr("Rename session")
+                acceptText: qsTr("Rename")
+                cancelText: qsTr("Cancel")
             }
 
             TextField {
                 id: renameField
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                label: "Title"
-                placeholderText: "Session title"
+                label: qsTr("Title")
+                placeholderText: qsTr("Session title")
                 EnterKey.onClicked: page.submitRename(text)
             }
         }
@@ -325,9 +328,9 @@ Page {
                 width: parent.width
 
                 DialogHeader {
-                    title: "New session"
-                    acceptText: "Create"
-                    cancelText: "Cancel"
+                    title: qsTr("New session")
+                    acceptText: qsTr("Create")
+                    cancelText: qsTr("Cancel")
                 }
 
                 // Project list from the server: one row per project (canonical
@@ -363,7 +366,7 @@ Page {
                                 elide: Text.ElideMiddle
                                 color: Theme.secondaryColor
                                 font.pixelSize: Theme.fontSizeExtraSmall
-                                opacity: 0.8
+                                opacity: page.dimOpacity
                             }
                         }
 
@@ -375,7 +378,7 @@ Page {
                     visible: page.projects.length === 0
                     x: Theme.horizontalPageMargin
                     width: parent.width - 2 * Theme.horizontalPageMargin
-                    text: "No projects known to the server."
+                    text: qsTr("No projects known to the server.")
                     color: Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeSmall
                 }

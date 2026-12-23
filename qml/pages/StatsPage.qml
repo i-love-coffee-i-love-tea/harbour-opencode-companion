@@ -168,7 +168,7 @@ Page {
             page.maxActivity = maxActivity
             page.activityCells = page.buildActivityCells()
         } catch (e) {
-            page.errorText = "Could not read statistics: " + e
+            page.errorText = qsTr("Could not read statistics: %1").arg(e)
         }
     }
 
@@ -184,13 +184,13 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "opencode stats"
+                title: qsTr("opencode stats")
             }
 
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: new Date().getFullYear() + " so far · all projects"
+                text: qsTr("%1 so far · all projects").arg(new Date().getFullYear())
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
             }
@@ -208,7 +208,7 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "activity"
+                text: qsTr("activity")
                 font.bold: true
             }
 
@@ -224,7 +224,8 @@ Page {
                 Column {
                     width: activityChart.labelWidth
                     Repeater {
-                        model: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                        model: [qsTr("Mon"), qsTr("Tue"), qsTr("Wed"), qsTr("Thu"),
+                                qsTr("Fri"), qsTr("Sat"), qsTr("Sun")]
                         delegate: Label {
                             width: parent.width
                             height: activityChart.cellHeight
@@ -260,7 +261,7 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "Each square is one day. Lighter = fewer steps, darker = more steps."
+                text: qsTr("Each square is one day. Lighter = fewer steps, darker = more steps.")
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
                 wrapMode: Text.Wrap
@@ -269,8 +270,8 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: compact(page.sessions) + " sessions · "
-                      + compact(page.subagents) + " subagents"
+                text: qsTr("%1 sessions · %2 subagents")
+                      .arg(compact(page.sessions)).arg(compact(page.subagents))
                 font.bold: true
                 wrapMode: Text.Wrap
             }
@@ -278,18 +279,18 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: compact(page.prompts) + " prompts · "
-                      + compact(page.steps) + " steps · "
-                      + compact(tokenTotal(page.tokens)) + " tokens"
+                text: qsTr("%1 prompts · %2 steps · %3 tokens")
+                      .arg(compact(page.prompts)).arg(compact(page.steps))
+                      .arg(compact(tokenTotal(page.tokens)))
                 wrapMode: Text.Wrap
             }
 
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: percent(toolSuccess()) + " tool success · "
-                      + fmt(page.activeDays) + " active days · best streak "
-                      + fmt(page.streak) + " days"
+                text: qsTr("%1 tool success · %2 active days · best streak %3 days")
+                      .arg(percent(toolSuccess())).arg(fmt(page.activeDays))
+                      .arg(fmt(page.streak))
                 color: Theme.secondaryColor
                 wrapMode: Text.Wrap
             }
@@ -297,26 +298,26 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "cost & tokens"
+                text: qsTr("cost & tokens")
                 font.bold: true
             }
 
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "cost  " + money(page.cost)
-                      + "   input  " + compact(page.tokens.input)
-                      + "   output  " + compact(page.tokens.output)
-                      + "   reasoning  " + compact(page.tokens.reasoning)
+                text: qsTr("cost  %1   input  %2   output  %3   reasoning  %4")
+                      .arg(money(page.cost)).arg(compact(page.tokens.input))
+                      .arg(compact(page.tokens.output)).arg(compact(page.tokens.reasoning))
                 wrapMode: Text.Wrap
             }
 
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "cache read  " + compact((page.tokens.cache && page.tokens.cache.read) || 0)
-                      + "   cache write  " + compact((page.tokens.cache && page.tokens.cache.write) || 0)
-                      + "   cached input  " + percent(cachedInputPercent())
+                text: qsTr("cache read  %1   cache write  %2   cached input  %3")
+                      .arg(compact((page.tokens.cache && page.tokens.cache.read) || 0))
+                      .arg(compact((page.tokens.cache && page.tokens.cache.write) || 0))
+                      .arg(percent(cachedInputPercent()))
                 color: Theme.secondaryColor
                 wrapMode: Text.Wrap
             }
@@ -324,7 +325,7 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "models"
+                text: qsTr("models")
                 font.bold: true
             }
 
@@ -343,9 +344,10 @@ Page {
                     }
                     Label {
                         width: parent.width
-                        text: compact(modelData.steps) + " steps · "
-                              + compact(tokenTotal(modelData.tokens)) + " tokens · "
-                              + money(modelData.cost)
+                        text: qsTr("%1 steps · %2 tokens · %3")
+                              .arg(compact(modelData.steps))
+                              .arg(compact(tokenTotal(modelData.tokens)))
+                              .arg(money(modelData.cost))
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.secondaryColor
@@ -357,7 +359,7 @@ Page {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
                 visible: page.models.length > 5
-                text: "+" + (page.models.length - 5) + " more models"
+                text: qsTr("+%n more models", "", page.models.length - 5)
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
             }
@@ -365,14 +367,14 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "tool reliability"
+                text: qsTr("tool reliability")
                 font.bold: true
             }
 
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "Error rate by tool · lower is better"
+                text: qsTr("Error rate by tool · lower is better")
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
                 wrapMode: Text.Wrap
@@ -394,7 +396,7 @@ Page {
                         }
                         Label {
                             width: parent.width * 0.25
-                            text: compact(modelData.calls) + " calls"
+                            text: qsTr("%1 calls").arg(compact(modelData.calls))
                             horizontalAlignment: Text.AlignRight
                             font.pixelSize: Theme.fontSizeSmall
                             color: Theme.primaryColor
@@ -425,7 +427,7 @@ Page {
                     }
                     Label {
                         width: parent.width
-                        text: "p50 latency  " + Math.round(modelData.durationP50 || 0) + " ms"
+                        text: qsTr("p50 latency  %1 ms").arg(Math.round(modelData.durationP50 || 0))
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.secondaryColor
@@ -438,17 +440,16 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: compact((page.tools.totals && page.tools.totals.calls) || 0)
-                      + " finished calls · "
-                      + fmt((page.tools.totals && page.tools.totals.unfinished) || 0)
-                      + " unfinished"
+                text: qsTr("%1 finished calls · %2 unfinished")
+                      .arg(compact((page.tools.totals && page.tools.totals.calls) || 0))
+                      .arg(fmt((page.tools.totals && page.tools.totals.unfinished) || 0))
                 color: Theme.secondaryColor
                 wrapMode: Text.Wrap
             }
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Refresh"
+                text: qsTr("Refresh")
                 onClicked: bridge.fetch_stats()
             }
         }

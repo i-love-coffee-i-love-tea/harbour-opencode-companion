@@ -6,7 +6,7 @@ import "../utils"
 Page {
     id: page
 
-    property string statusText: "Starting camera…"
+    property string statusText: qsTr("Starting camera…")
     property bool hasError: false
     property int pairingVersion: -1
     property bool navigated: false
@@ -22,7 +22,7 @@ Page {
         page.hasError = false
         page.capturePending = true
         page.capturePath = StandardPaths.temporary + "/opencode-pair.jpg"
-        page.statusText = "Focusing…"
+        page.statusText = qsTr("Focusing…")
         focusTimer.restart()
         camera.searchAndLock()
     }
@@ -32,7 +32,7 @@ Page {
             return
         page.capturePending = false
         focusTimer.stop()
-        page.statusText = "Capturing…"
+        page.statusText = qsTr("Capturing…")
         camera.imageCapture.captureToLocation(page.capturePath)
     }
 
@@ -41,7 +41,7 @@ Page {
         captureMode: Camera.CaptureStillImage
         onError: {
             page.hasError = true
-            page.statusText = "Camera error: " + errorString
+            page.statusText = qsTr("Camera error: %1").arg(errorString)
         }
         onLockStatusChanged: {
             if (page.capturePending && camera.lockStatus === Camera.Locked)
@@ -57,7 +57,7 @@ Page {
                 page.capturePending = false
                 page.decoding = true
                 focusTimer.stop()
-                page.statusText = "Decoding QR code…"
+                page.statusText = qsTr("Decoding QR code…")
                 // Keep the camera active so an expired or invalid code can be
                 // retried without leaving this page.
                 bridge.decode_qr(path)
@@ -67,7 +67,7 @@ Page {
                 page.capturePending = false
                 page.decoding = false
                 focusTimer.stop()
-                page.statusText = "Capture failed: " + message
+                page.statusText = qsTr("Capture failed: %1").arg(message)
             }
         }
     }
@@ -86,7 +86,8 @@ Page {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: parent.height * 0.45
-        color: "#B3000000"
+        // Translucent scrim so the controls stay readable over the preview.
+        color: Theme.rgba(Theme.highlightDimmerColor, 0.7)
     }
 
     SilicaFlickable {
@@ -101,7 +102,7 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "Pair with QR code"
+                title: qsTr("Pair with QR code")
             }
 
             Label {
@@ -116,7 +117,7 @@ Page {
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Capture QR code"
+                text: qsTr("Capture QR code")
                 enabled: !page.navigated && !page.capturePending && !page.decoding
                          && camera.cameraState === Camera.ActiveState
                 onClicked: page.beginCapture()
@@ -125,7 +126,7 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "Run `opencode pair` on your computer and scan its QR code with this camera. The code is valid for five minutes and can be used once."
+                text: qsTr("Run `opencode pair` on your computer and scan its QR code with this camera. The code is valid for five minutes and can be used once.")
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
@@ -158,11 +159,11 @@ Page {
                     } else if (payload.status === "decoding") {
                         page.hasError = false
                         page.decoding = true
-                        page.statusText = "Decoding QR code…"
+                        page.statusText = qsTr("Decoding QR code…")
                     } else if (payload.status === "redeeming") {
                         page.hasError = false
                         page.decoding = true
-                        page.statusText = "Redeeming pairing code…"
+                        page.statusText = qsTr("Redeeming pairing code…")
                     }
                 }
                 if (s.connection === "connected" && !page.navigated

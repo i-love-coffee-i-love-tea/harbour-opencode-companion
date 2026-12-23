@@ -97,9 +97,9 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "Processes"
-                description: page.jobs().length === 0 ? "nothing running"
-                                                      : page.jobs().length + " running"
+                title: qsTr("Processes")
+                description: page.jobs().length === 0 ? qsTr("nothing running")
+                                                      : qsTr("%n running", "", page.jobs().length)
             }
         }
 
@@ -207,10 +207,10 @@ Page {
                     visible: text.length > 0
                     text: {
                         if (job.kind === "subagent") {
-                            return (job.agent || "").length > 0 ? "agent: " + job.agent : ""
+                            return (job.agent || "").length > 0 ? qsTr("agent: %1").arg(job.agent) : ""
                         }
                         if (job.kind === "shell") {
-                            return (job.cwd || "").length > 0 ? "in " + job.cwd : ""
+                            return (job.cwd || "").length > 0 ? qsTr("in %1").arg(job.cwd) : ""
                         }
                         return ""
                     }
@@ -229,7 +229,7 @@ Page {
             width: parent.width - 2 * Theme.horizontalPageMargin
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: "No shells or subagents are running right now."
+            text: qsTr("No shells or subagents are running right now.")
             color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeMedium
         }
@@ -241,8 +241,8 @@ Page {
         id: outputDialog
 
         DialogHeader {
-            title: "Shell output"
-            acceptText: "Close"
+            title: qsTr("Shell output")
+            acceptText: qsTr("Close")
         }
 
         SilicaFlickable {
@@ -264,7 +264,7 @@ Page {
                     wrapMode: Text.Wrap
                     color: Theme.primaryColor
                     font.pixelSize: Theme.fontSizeExtraSmall
-                    text: page.outputText.length > 0 ? page.outputText : "loading…"
+                    text: page.outputText.length > 0 ? page.outputText : qsTr("loading…")
                 }
 
                 Item { width: 1; height: Theme.paddingMedium }

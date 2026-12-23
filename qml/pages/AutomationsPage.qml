@@ -30,6 +30,9 @@ Page {
     property bool loadTimedOut: false
     /// Expanded cards, keyed by automation id.
     property var expanded: ({})
+    /// Single dim level for secondary content on this page (audit: no
+    /// scattered opacity magic numbers).
+    readonly property real dimOpacity: 0.7
 
     function isExpanded(id) { return page.expanded[id] === true }
 
@@ -70,23 +73,23 @@ Page {
         for (var i = 0; i < units.length; i++) {
             if (abs >= units[i][0]) {
                 var n = Math.round(abs / units[i][0])
-                return diff < 0 ? n + " " + units[i][1] + " ago"
-                                : "in " + n + " " + units[i][1]
+                return diff < 0 ? qsTr("%1 %2 ago").arg(n).arg(units[i][1])
+                                : qsTr("in %1 %2").arg(n).arg(units[i][1])
             }
         }
-        return diff < 0 ? "just now" : "any second"
+        return diff < 0 ? qsTr("just now") : qsTr("any second")
     }
 
     function triggerText(t) {
         if (!t) return ""
         if (t.type === "at") {
             var ms = typeof t.at === "number" ? t.at : Date.parse(t.at)
-            return "once at " + shortDate(ms)
+            return qsTr("once at %1").arg(shortDate(ms))
         }
         if (t.type === "every")
-            return "every " + (t.every || (t.everyMs || t.ms || 0) / 60000 + " min")
-        if (t.type === "cron") return "cron " + (t.cron || "?")
-        if (t.type === "event") return "on event: " + (t.event || "?")
+            return qsTr("every %1").arg(t.every || (t.everyMs || t.ms || 0) / 60000 + " min")
+        if (t.type === "cron") return qsTr("cron %1").arg(t.cron || "?")
+        if (t.type === "event") return qsTr("on event: %1").arg(t.event || "?")
         return t.type || ""
     }
 
@@ -94,7 +97,7 @@ Page {
         if (!a) return ""
         if (a.type === "prompt") return a.prompt || ""
         if (a.type === "shell") return "$ " + (a.command || "")
-        if (a.type === "code") return "Code Mode script"
+        if (a.type === "code") return qsTr("Code Mode script")
         return a.type || ""
     }
 
@@ -147,7 +150,7 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: "Refresh"
+                text: qsTr("Refresh")
                 onClicked: bridge.fetch_automations()
             }
         }
@@ -160,14 +163,14 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "Automations"
+                title: qsTr("Automations")
                 description: {
                     if (page.errorText.length > 0) return page.errorText
                     if (!page.loaded)
-                        return page.loadTimedOut ? "could not load" : "loading…"
-                    if (page.autos.length === 0) return "no automations"
-                    return page.autos.length + " jobs  ·  " + page.countActive()
-                           + " active"
+                        return page.loadTimedOut ? qsTr("could not load") : qsTr("loading…")
+                    if (page.autos.length === 0) return qsTr("no automations")
+                    return qsTr("%1 jobs  ·  %2 active")
+                           .arg(page.autos.length).arg(page.countActive())
                 }
             }
 
@@ -177,7 +180,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 spacing: Theme.paddingMedium
-                opacity: 0.7
+                opacity: page.dimOpacity
 
                 BusyIndicator {
                     running: visible
@@ -188,8 +191,8 @@ Page {
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
                     text: page.loadTimedOut
-                          ? "Loading failed — pull down to retry."
-                          : "Loading automations…"
+                          ? qsTr("Loading failed — pull down to retry.")
+                          : qsTr("Loading automations…")
                     wrapMode: Text.Wrap
                     color: Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeSmall
@@ -201,8 +204,8 @@ Page {
                          && page.errorText.length === 0
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                text: "No automations on this server yet. Ask opencode to "
-                      + "check back on something later and it shows up here."
+                text: qsTr("No automations on this server yet. Ask opencode to "
+                           + "check back on something later and it shows up here.")
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
@@ -235,7 +238,7 @@ Page {
 
                                 Label {
                                     width: parent.width - statusRow.width - parent.spacing
-                                    text: card.entry.name || "(unnamed)"
+                                    text: card.entry.name || qsTr("(unnamed)")
                                     font.bold: true
                                     elide: Text.ElideRight
                                 }
@@ -270,11 +273,10 @@ Page {
                                 text: {
                                     var parts = []
                                     if (card.entry.status === "active" && card.entry.nextDueAt)
-                                        parts.push("next " + page.relTime(card.entry.nextDueAt))
+                                        parts.push(qsTr("next %1").arg(page.relTime(card.entry.nextDueAt)))
                                     if (card.entry.lastRunAt)
-                                        parts.push("last " + page.relTime(card.entry.lastRunAt))
-                                    parts.push(card.entry.runCount + (card.entry.runCount === 1
-                                                                       ? " run" : " runs"))
+                                        parts.push(qsTr("last %1").arg(page.relTime(card.entry.lastRunAt)))
+                                    parts.push(qsTr("%n run", "", card.entry.runCount))
                                     if (card.entry.lastOutcome)
                                         parts.push(card.entry.lastOutcome)
                                     return parts.join("  ·  ")
@@ -317,8 +319,8 @@ Page {
                         Label {
                             x: Theme.horizontalPageMargin
                             width: parent.width - 2 * Theme.horizontalPageMargin
-                            text: card.entry.lastOutput ? "last output: "
-                                                          + card.entry.lastOutput : ""
+                            text: card.entry.lastOutput
+                                  ? qsTr("last output: %1").arg(card.entry.lastOutput) : ""
                             visible: text.length > 0
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.fontSizeExtraSmall

@@ -24,7 +24,7 @@ Page {
             PageHeader {
                 // No title text: the app name is in the header image slot… keep
                 // it plain and descriptive instead.
-                title: "opencode connection"
+                title: qsTr("opencode connection")
             }
 
             Label {
@@ -33,13 +33,13 @@ Page {
                 text: {
                     switch (page.connection) {
                     case "connected":
-                        return "Connected" + (page.detail ? " — " + page.detail : "")
+                        return qsTr("Connected") + (page.detail ? " — " + page.detail : "")
                     case "connecting":
-                        return "Connecting…"
+                        return qsTr("Connecting…")
                     case "error":
-                        return "Connection failed" + (page.detail ? ": " + page.detail : "")
+                        return qsTr("Connection failed") + (page.detail ? ": " + page.detail : "")
                     default:
-                        return "Not connected"
+                        return qsTr("Not connected")
                     }
                 }
                 color: page.connection === "error" ? Theme.highlightColor : Theme.secondaryColor
@@ -51,7 +51,7 @@ Page {
                 id: urlField
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                label: "Server address"
+                label: qsTr("Server address")
                 placeholderText: "http://192.168.0.226:49374"
                 inputMethodHints: Qt.ImhUrlCharactersOnly
                 EnterKey.onClicked: passField.focus = true
@@ -61,7 +61,7 @@ Page {
                 id: userField
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                label: "Username"
+                label: qsTr("Username")
                 text: "opencode"
                 EnterKey.onClicked: passField.focus = true
             }
@@ -70,14 +70,14 @@ Page {
                 id: passField
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                label: "Password"
+                label: qsTr("Password")
                 EnterKey.onClicked: connectBtn.focus = true
             }
 
             Button {
                 id: connectBtn
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: page.connection === "connected" ? "Reconnect" : "Connect"
+                text: page.connection === "connected" ? qsTr("Reconnect") : qsTr("Connect")
                 enabled: page.connection !== "connecting" && urlField.text.trim().length > 0
                 onClicked: {
                     page.navigated = false
@@ -89,7 +89,7 @@ Page {
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Scan QR code"
+                text: qsTr("Scan QR code")
                 enabled: page.connection !== "connecting"
                 onClicked: pageStack.push(Qt.resolvedUrl("PairingPage.qml"))
             }
@@ -97,9 +97,9 @@ Page {
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                text: "The address and password are printed by `opencode serve` on your "
-                      + "computer (also in ~/.config/opencode/service.json there). "
-                      + "The port may change when the server restarts."
+                text: qsTr("The address and password are printed by `opencode serve` on "
+                      + "your computer (also in ~/.config/opencode/service.json there). "
+                      + "The port may change when the server restarts.")
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
                 wrapMode: Text.Wrap

@@ -28,6 +28,9 @@ Page {
     property bool loadTimedOut: false
     // Expanded cards, keyed by list index (stable across patch refreshes).
     property var expanded: ({})
+    /// Single dim level for secondary content on this page (audit: no
+    /// scattered opacity magic numbers).
+    readonly property real dimOpacity: 0.7
 
     function isExpanded(i) { return page.expanded[i] === true }
 
@@ -92,7 +95,8 @@ Page {
             if (j - i > 8 && page.openRuns[key] !== true) {
                 for (var a = i; a < i + 4; a++) out.push(raw[a])
                 out.push({ kind: "collapse", key: key,
-                           text: "⋯  " + (j - i - 8) + " unchanged lines  ·  tap to show" })
+                           text: qsTr("⋯  %1 unchanged lines  ·  tap to show")
+                                 .arg(j - i - 8) })
                 for (var b = j - 4; b < j; b++) out.push(raw[b])
             } else {
                 for (; i < j; i++) out.push(raw[i])
@@ -192,7 +196,7 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: "Refresh"
+                text: qsTr("Refresh")
                 onClicked: bridge.fetch_session_diff(page.sessionId)
             }
         }
@@ -205,15 +209,16 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: "Changes"
+                title: qsTr("Changes")
                 description: {
                     if (page.diffError.length > 0) return page.diffError
                     if (!page.loaded)
-                        return page.loadTimedOut ? "could not load changes"
-                                                 : "loading changes…"
-                    if (page.diffs.length === 0) return "no file changes"
-                    return page.diffs.length + " files  ·  +" + page.totalAdditions()
-                           + " −" + page.totalDeletions()
+                        return page.loadTimedOut ? qsTr("could not load changes")
+                                                 : qsTr("loading changes…")
+                    if (page.diffs.length === 0) return qsTr("no file changes")
+                    return qsTr("%1 files  ·  +%2 −%3")
+                           .arg(page.diffs.length).arg(page.totalAdditions())
+                           .arg(page.totalDeletions())
                 }
             }
 
@@ -223,7 +228,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 spacing: Theme.paddingMedium
-                opacity: 0.7
+                opacity: page.dimOpacity
 
                 BusyIndicator {
                     running: visible
@@ -234,8 +239,8 @@ Page {
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
                     text: page.loadTimedOut
-                          ? "Loading the changes failed — pull down to retry."
-                          : "Loading changes…"
+                          ? qsTr("Loading the changes failed — pull down to retry.")
+                          : qsTr("Loading changes…")
                     wrapMode: Text.Wrap
                     color: Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeSmall
@@ -246,7 +251,7 @@ Page {
                 visible: page.loaded && page.diffs.length === 0 && page.diffError.length === 0
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                text: "This session has not changed any files yet."
+                text: qsTr("This session has not changed any files yet.")
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
@@ -337,7 +342,7 @@ Page {
                                         wrapMode: Text.NoWrap
                                         color: isCollapse ? Theme.highlightColor
                                                           : page.lineColor(patchLine.kind)
-                                        opacity: isCollapse ? 0.8 : 1.0
+                                        opacity: isCollapse ? page.dimOpacity : 1.0
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                         font.family: "DejaVu Sans Mono"
 

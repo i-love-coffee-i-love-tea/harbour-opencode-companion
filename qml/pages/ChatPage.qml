@@ -45,6 +45,11 @@ Page {
     // Stick-to-bottom while the agent streams; cleared when the user
     // scrolls up, restored when they scroll back to the end.
     property bool stickToBottom: true
+    /// Unified dim levels (audit: no scattered opacity magic numbers):
+    /// `dimOpacity` for secondary content, `hintOpacity` for the italic
+    /// tap-to-expand hints.
+    readonly property real dimOpacity: 0.7
+    readonly property real hintOpacity: 0.85
 
     // ---- dialog state (permissions / forms) ---------------------------------
     //
@@ -183,16 +188,16 @@ Page {
             if (p.kind === "tool") {
                 cmds++
                 if (runningName.length === 0 && toolRunning(p))
-                    runningName = p.name || "command"
+                    runningName = p.name || qsTr("command")
                 if (p.status === "failed") failed = true
             } else {
                 thoughts++
             }
         }
         var text = runningName.length > 0
-                ? "running: " + runningName
-                : cmds + (cmds === 1 ? " command" : " commands")
-                  + "  ·  " + thoughts + (thoughts === 1 ? " thought" : " thoughts")
+                ? qsTr("running: %1").arg(runningName)
+                : qsTr("%n command", "", cmds)
+                  + "  ·  " + qsTr("%n thought", "", thoughts)
         rows.push({ rowType: "summary", rowIdx: -1, rowPart: {},
                     rowText: text, rowStart: start,
                     rowRunning: runningName.length > 0, rowFailed: failed })
@@ -649,7 +654,7 @@ Page {
                 }
                 if (fl.custom !== false) {
                     rows.push({ kind: "text", key: fl.key + "__custom", type: "string",
-                                placeholder: "Or type your own answer",
+                                placeholder: qsTr("Or type your own answer"),
                                 initial: isOption ? "" : dv })
                 }
             } else if (fl.type === "string" || fl.type === "number" || fl.type === "integer") {
@@ -700,7 +705,7 @@ Page {
                 if (fl.default !== undefined) {
                     v = fl.default
                 } else if (fl.required === true) {
-                    page.dlgError = "Required: " + (fl.title || fl.key)
+                    page.dlgError = qsTr("Required: %1").arg(fl.title || fl.key)
                     return
                 } else {
                     continue
@@ -709,14 +714,14 @@ Page {
             if (fl.type === "number" || fl.type === "integer") {
                 var n = Number(v)
                 if (isNaN(n)) {
-                    page.dlgError = "Not a number: " + (fl.title || fl.key)
+                    page.dlgError = qsTr("Not a number: %1").arg(fl.title || fl.key)
                     return
                 }
                 if (fl.type === "integer") n = Math.round(n)
                 v = n
             } else if (fl.type === "string" && (v === "" || v === null)) {
                 if (fl.required === true) {
-                    page.dlgError = "Required: " + (fl.title || fl.key)
+                    page.dlgError = qsTr("Required: %1").arg(fl.title || fl.key)
                     return
                 }
                 continue
@@ -760,10 +765,10 @@ Page {
             NotchGap {}
 
             PageHeader {
-                title: page.currentTitle.length > 0 ? page.currentTitle : "Chat"
+                title: page.currentTitle.length > 0 ? page.currentTitle : qsTr("Chat")
                 description: {
-                    if (page.feed.busy) return "working…"
-                    return msgModel.count + " messages"
+                    if (page.feed.busy) return qsTr("working…")
+                    return qsTr("%n message", "", msgModel.count)
                 }
             }
 
@@ -820,7 +825,7 @@ Page {
 
                 Label {
                     width: parent.width
-                    text: "context " + Math.round(ctxMeter.ratio * 100) + "%"
+                    text: qsTr("context %1%").arg(Math.round(ctxMeter.ratio * 100))
                     color: Theme.secondaryColor
                     font.pixelSize: Theme.fontSizeExtraSmall
                 }
@@ -833,9 +838,9 @@ Page {
                         var w = ctxMeter.w
                         var s = page.fmtTokens(w.measured) + " / " + page.fmtTokens(w.limit)
                         if (w.compactionTrigger)
-                            s += "  ·  compacts at " + page.fmtTokens(w.compactionTrigger)
+                            s += "  ·  " + qsTr("compacts at %1").arg(page.fmtTokens(w.compactionTrigger))
                         if (u.compactionCount > 0)
-                            s += "  ·  " + u.compactionCount + "\u00d7 compacted"
+                            s += "  ·  " + qsTr("%1× compacted").arg(u.compactionCount)
                         return s
                     }
                     color: Theme.secondaryColor
@@ -857,7 +862,7 @@ Page {
                 spacing: Theme.paddingLarge
 
                 Label {
-                    text: "Compact"
+                    text: qsTr("Compact")
                     color: Theme.highlightColor
                     font.pixelSize: Theme.fontSizeExtraSmall
                     font.bold: true
@@ -871,7 +876,7 @@ Page {
                 }
 
                 Label {
-                    text: "Changes"
+                    text: qsTr("Changes")
                     color: Theme.highlightColor
                     font.pixelSize: Theme.fontSizeExtraSmall
                     font.bold: true
@@ -903,7 +908,7 @@ Page {
                     }
                     text: page.feed.note || ""
                     wrapMode: Text.Wrap
-                    color: "white"
+                    color: Theme.primaryColor
                     font.pixelSize: Theme.fontSizeExtraSmall
                 }
 
@@ -1030,7 +1035,7 @@ Page {
                                 wrapMode: Text.Wrap
                                 color: Theme.secondaryColor
                                 font.pixelSize: Theme.fontSizeExtraSmall
-                                opacity: 0.7
+                                opacity: page.dimOpacity
                             }
 
                             // Code row: fenced-block content, monospace, one
@@ -1147,11 +1152,11 @@ Page {
                                     anchors.verticalCenter: parent.verticalCenter
                                     anchors.right: parent.right
                                     text: page.groupExpanded[message.id + ":" + rowStart]
-                                          ? "tap to hide" : "tap to show"
+                                          ? qsTr("tap to hide") : qsTr("tap to show")
                                     color: Theme.secondaryColor
                                     font.pixelSize: Theme.fontSizeExtraSmall
                                     font.italic: true
-                                    opacity: 0.7
+                                    opacity: page.hintOpacity
                                 }
 
                                 MouseArea {
@@ -1177,13 +1182,13 @@ Page {
                                         id: reasoningToggle
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: parent.width
-                                        text: "reasoning  ·  "
-                                              + (page.reasoningExpanded[message.id + ":" + rowIdx]
-                                                  ? "tap to hide" : "tap to show")
+                                        text: qsTr("reasoning  ·  %1")
+                                              .arg(page.reasoningExpanded[message.id + ":" + rowIdx]
+                                                   ? qsTr("tap to hide") : qsTr("tap to show"))
                                         color: Theme.secondaryColor
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                         font.italic: true
-                                        opacity: 0.85
+                                        opacity: page.hintOpacity
                                     }
 
                                     MouseArea {
@@ -1200,7 +1205,7 @@ Page {
                                     wrapMode: Text.Wrap
                                     color: Theme.secondaryColor
                                     font.pixelSize: Theme.fontSizeExtraSmall
-                                    opacity: 0.75
+                                    opacity: page.dimOpacity
                                     onLinkActivated: Qt.openUrlExternally(link)
                                 }
                             }
@@ -1275,11 +1280,11 @@ Page {
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.right: parent.right
                                         text: page.toolExpanded[message.id + ":" + rowIdx]
-                                              ? "tap to hide" : "tap to show"
+                                              ? qsTr("tap to hide") : qsTr("tap to show")
                                         color: Theme.secondaryColor
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                         font.italic: true
-                                        opacity: 0.7
+                                        opacity: page.hintOpacity
                                     }
 
                                     MouseArea {
@@ -1374,7 +1379,7 @@ Page {
                                                 color: Theme.secondaryColor
                                                 font.pixelSize: Theme.fontSizeExtraSmall
                                                 font.family: "DejaVu Sans Mono"
-                                                opacity: 0.8
+                                                opacity: page.dimOpacity
                                             }
                                         }
 
@@ -1482,7 +1487,7 @@ Page {
                 width: composerRow.width - sendBtn.width - parent.spacing
                        - (modePill.visible ? modePill.width + parent.spacing : 0)
                        - (modelWord.visible ? modelWord.width + parent.spacing : 0)
-                placeholderText: page.feed.busy ? "Agent is working…" : "Message"
+                placeholderText: page.feed.busy ? qsTr("Agent is working…") : qsTr("Message")
                 EnterKey.onClicked: page.send()
             }
 
@@ -1609,12 +1614,13 @@ Page {
                 rightMargin: Theme.horizontalPageMargin
             }
             text: {
-                if (page.permList().length > 0) return "Permission needed — tap to answer"
+                if (page.permList().length > 0) return qsTr("Permission needed — tap to answer")
                 var f = page.formList()[0]
-                return "Question pending: " + ((f && f.title) ? f.title : "tap to answer")
+                return qsTr("Question pending: %1")
+                       .arg((f && f.title) ? f.title : qsTr("tap to answer"))
             }
             wrapMode: Text.Wrap
-            color: "white"
+            color: Theme.primaryColor
             font.pixelSize: Theme.fontSizeSmall
         }
 
@@ -1641,29 +1647,29 @@ Page {
             if (!u || !u.window) return []
             var w = u.window
             var out = []
-            out.push({ k: "window", v: w.measured + " / " + w.limit + " tokens" })
+            out.push({ k: qsTr("window"), v: qsTr("%1 / %2 tokens").arg(w.measured).arg(w.limit) })
             if (w.compactionTrigger)
-                out.push({ k: "compaction",
-                           v: "triggers at " + w.compactionTrigger
-                             + ", reserve " + (w.reserve || 0) })
-            out.push({ k: "compacted",
+                out.push({ k: qsTr("compaction"),
+                           v: qsTr("triggers at %1, reserve %2")
+                             .arg(w.compactionTrigger).arg(w.reserve || 0) })
+            out.push({ k: qsTr("compacted"),
                        v: (u.compactionCount || 0) > 0
-                          ? u.compactionCount + " times" : "not yet" })
+                          ? qsTr("%1 times").arg(u.compactionCount) : qsTr("not yet") })
             if (u.estimatedTotal !== undefined)
-                out.push({ k: "estimated total", v: u.estimatedTotal + " tokens" })
+                out.push({ k: qsTr("estimated total"), v: qsTr("%1 tokens").arg(u.estimatedTotal) })
             var c = u.cache || null
             if (c && c.session)
-                out.push({ k: "cache (session)",
-                           v: ((c.session.input || 0) + " input, "
-                               + (c.session.cacheRead || 0) + " cache read") })
+                out.push({ k: qsTr("cache (session)"),
+                           v: qsTr("%1 input, %2 cache read")
+                             .arg(c.session.input || 0).arg(c.session.cacheRead || 0) })
             if (c && c.misses)
-                out.push({ k: "cache misses", v: "" + c.misses })
+                out.push({ k: qsTr("cache misses"), v: "" + c.misses })
             if (w.lastOutput !== undefined || w.lastReasoning !== undefined)
-                out.push({ k: "last step",
-                           v: (w.lastOutput || 0) + " output, "
-                             + (w.lastReasoning || 0) + " reasoning tokens" })
+                out.push({ k: qsTr("last step"),
+                           v: qsTr("%1 output, %2 reasoning tokens")
+                             .arg(w.lastOutput || 0).arg(w.lastReasoning || 0) })
             if (w.model && w.model.id)
-                out.push({ k: "model",
+                out.push({ k: qsTr("model"),
                            v: (w.model.providerID || "") + "/" + w.model.id
                              + (w.model.variant && w.model.variant !== "default"
                                 ? "#" + w.model.variant : "") })
@@ -1673,8 +1679,8 @@ Page {
         onAccepted: page.fetchUsage()
 
         DialogHeader {
-            title: "Context usage"
-            acceptText: "Refresh"
+            title: qsTr("Context usage")
+            acceptText: qsTr("Refresh")
         }
 
         Repeater {
@@ -1721,7 +1727,7 @@ Page {
             width: parent.width
 
             DialogHeader {
-                title: "Permission needed"
+                title: qsTr("Permission needed")
                 acceptText: ""
                 cancelText: ""
             }
@@ -1735,8 +1741,8 @@ Page {
                     if (!permissionDialog.request) return ""
                     var r = permissionDialog.request
                     var res = (r.resources || []).join(", ")
-                    return res.length > 0 ? (r.action || "action") + ":  " + res
-                                          : (r.action || "action")
+                    return res.length > 0 ? (r.action || qsTr("action")) + ":  " + res
+                                          : (r.action || qsTr("action"))
                 }
                 color: Theme.primaryColor
                 font.pixelSize: Theme.fontSizeMedium
@@ -1766,7 +1772,7 @@ Page {
                 text: permissionDialog.request ? (permissionDialog.request.message || "") : ""
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
-                opacity: 0.8
+                opacity: page.dimOpacity
             }
 
             // Full-width stack — three natural-size buttons would not fit
@@ -1776,19 +1782,19 @@ Page {
 
                 Button {
                     width: parent.width
-                    text: "Reject"
+                    text: qsTr("Reject")
                     enabled: !page.permBusy
                     onClicked: page.answerPermission("reject")
                 }
                 Button {
                     width: parent.width
-                    text: "Allow once"
+                    text: qsTr("Allow once")
                     enabled: !page.permBusy
                     onClicked: page.answerPermission("once")
                 }
                 Button {
                     width: parent.width
-                    text: "Always allow"
+                    text: qsTr("Always allow")
                     enabled: !page.permBusy
                     onClicked: page.answerPermission("always")
                 }
@@ -1822,7 +1828,7 @@ Page {
 
             DialogHeader {
                 title: (formDialog.form && formDialog.form.title) ? formDialog.form.title
-                                                                  : "Question"
+                                                                  : qsTr("Question")
                 acceptText: ""
                 cancelText: ""
             }
@@ -1992,11 +1998,11 @@ Page {
                         width: parent.width - 2 * Theme.horizontalPageMargin
                         visible: modelData.kind === "external"
                         wrapMode: Text.Wrap
-                        text: "Answered outside the phone"
+                        text: qsTr("Answered outside the phone")
                               + ((modelData.url || "").length > 0 ? ": " + modelData.url : "")
                         color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeExtraSmall
-                        opacity: 0.8
+                        opacity: page.dimOpacity
                     }
                 }
             }
@@ -2017,13 +2023,13 @@ Page {
 
                 Button {
                     width: parent.width
-                    text: "Submit"
+                    text: qsTr("Submit")
                     enabled: !page.formBusy
                     onClicked: page.submitForm()
                 }
                 Button {
                     width: parent.width
-                    text: "Cancel question"
+                    text: qsTr("Cancel question")
                     enabled: !page.formBusy
                     onClicked: page.cancelQuestion()
                 }
@@ -2062,7 +2068,7 @@ Page {
                 width: parent.width
 
                 DialogHeader {
-                    title: "Model"
+                    title: qsTr("Model")
                     acceptText: ""
                     cancelText: ""
                 }
@@ -2113,7 +2119,7 @@ Page {
                                     text: entry.providerID || ""
                                     color: Theme.secondaryColor
                                     font.pixelSize: Theme.fontSizeExtraSmall
-                                    opacity: 0.7
+                                    opacity: page.dimOpacity
                                 }
 
                                 Row {

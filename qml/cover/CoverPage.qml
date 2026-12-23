@@ -41,10 +41,10 @@ CoverBackground {
             horizontalAlignment: Text.AlignHCenter
             text: {
                 switch (cover.connection) {
-                case "connected": return "connected"
-                case "connecting": return "connecting…"
-                case "error": return "error"
-                default: return "not connected"
+                case "connected": return qsTr("connected")
+                case "connecting": return qsTr("connecting…")
+                case "error": return qsTr("error")
+                default: return qsTr("not connected")
                 }
             }
             color: cover.connection === "error" ? Theme.highlightColor : Theme.secondaryColor
