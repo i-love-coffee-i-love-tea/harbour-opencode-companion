@@ -118,10 +118,10 @@ rustc --version
 cargo --version
 
 cargo build --release --locked -p harbour-opencode-companion -j 1
-echo "=== cargo done: $(date -u +%H:%M:%S) ==="
+echo "=== cargo done: $(date -u +%%H:%%M:%%S) ==="
 
 %install
-echo "=== install starts: $(date -u +%H:%M:%S) ==="
+echo "=== install starts: $(date -u +%%H:%%M:%%S) ==="
 rm -rf %{buildroot}
 mkdir -p %{buildroot}%{_bindir}
 
@@ -148,7 +148,7 @@ install -m 755 "$BINARY" %{buildroot}%{_bindir}/%{name}
 # Remove spurious QtWidgets dependency (belt and braces: --as-needed in
 # %build should already have dropped it).
 patchelf --remove-needed libQt5Widgets.so.5 %{buildroot}%{_bindir}/%{name} 2>/dev/null || true
-echo "=== binary installed: $(date -u +%H:%M:%S) ==="
+echo "=== binary installed: $(date -u +%%H:%%M:%%S) ==="
 
 mkdir -p %{buildroot}%{_datadir}/%{name}/qml
 cp -r qml/* %{buildroot}%{_datadir}/%{name}/qml/
