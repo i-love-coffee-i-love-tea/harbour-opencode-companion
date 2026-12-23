@@ -329,6 +329,49 @@ impl State {
                     }
                 }
             }
+            Cmd::FetchVcs { directory } => {
+                let Some(client) = self.client.clone() else { return };
+                // Info may fail (no repo) while status works or vice versa;
+                // the page needs both, so info degrades to null.
+                let info = client.vcs_info(&directory).await.ok();
+                match client.vcs_status(&directory).await {
+                    Ok(files) => set(shared, |s| {
+                        s.vcs_json = serde_json::json!({
+                            "info": info.unwrap_or(serde_json::Value::Null),
+                            "files": files,
+                        })
+                        .to_string();
+                        s.vcs_dir = directory.clone();
+                        s.vcs_version += 1;
+                    }),
+                    Err(e) => {
+                        log::warn!("vcs status of {directory}: {e}");
+                        set(shared, |s| {
+                            s.vcs_json = serde_json::json!({"error": e}).to_string();
+                            s.vcs_dir = directory.clone();
+                            s.vcs_version += 1;
+                        });
+                    }
+                }
+            }
+            Cmd::FetchVcsDiff { directory } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.vcs_diff(&directory).await {
+                    Ok(diffs) => set(shared, |s| {
+                        s.vcs_diff_json = serde_json::Value::Array(diffs).to_string();
+                        s.vcs_diff_dir = directory.clone();
+                        s.vcs_diff_version += 1;
+                    }),
+                    Err(e) => {
+                        log::warn!("vcs diff of {directory}: {e}");
+                        set(shared, |s| {
+                            s.vcs_diff_json = serde_json::json!({"error": e}).to_string();
+                            s.vcs_diff_dir = directory.clone();
+                            s.vcs_diff_version += 1;
+                        });
+                    }
+                }
+            }
             Cmd::FetchContextUsage { sessionId } => {
                 let Some(client) = self.client.clone() else { return };
                 match client.context_usage(&sessionId).await {

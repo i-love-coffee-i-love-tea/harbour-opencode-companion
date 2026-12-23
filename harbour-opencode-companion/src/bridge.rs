@@ -89,6 +89,14 @@ pub enum Cmd {
     FetchContextUsage {
         sessionId: String,
     },
+    /// Fetch one project's VCS info + dirty files (`/api/vcs`, status).
+    FetchVcs {
+        directory: String,
+    },
+    /// Fetch a project's working-tree diffs (`/api/vcs/diff?mode=working`).
+    FetchVcsDiff {
+        directory: String,
+    },
     Interrupt,
     /// Answer a pending permission request (`decision`: once|always|reject;
     /// empty `message` = no note attached).
@@ -171,6 +179,17 @@ pub struct Shared {
     pub usage_json: String,
     pub usage_session: String,
     pub usage_version: u64,
+    /// VCS status payload `{info, files}` (or `{"error":…}`) of one project
+    /// directory (`vcsVersion` bumps per fetch). `info` is the `/api/vcs`
+    /// reply or null when the directory is no repository.
+    pub vcs_json: String,
+    pub vcs_dir: String,
+    pub vcs_version: u64,
+    /// VCS working-tree diff payload (`[FileDiff.Info]`, `{"error":…}` or
+    /// `[]` for a clean tree) and its directory (`vcsDiffVersion`).
+    pub vcs_diff_json: String,
+    pub vcs_diff_dir: String,
+    pub vcs_diff_version: u64,
     /// Bumped whenever a session is opened or closed (the worker's
     /// `open_session_into` / `close_current`); QML watches it to navigate.
     pub open_version: u64,
@@ -342,6 +361,8 @@ pub struct AppBridge {
             "statsVersion": guard.stats_version,
             "automationsVersion": guard.automations_version,
             "contextUsageVersion": guard.usage_version,
+            "vcsVersion": guard.vcs_version,
+            "vcsDiffVersion": guard.vcs_diff_version,
             "openVersion": guard.open_version,
         });
         QString::from(json.to_string().as_str())
@@ -429,6 +450,42 @@ pub struct AppBridge {
     /// Fetch one session's context-window usage (chat meter).
     fetch_context_usage: qt_method!(fn fetch_context_usage(&self, session_id: QString) {
         self.push(Cmd::FetchContextUsage { sessionId: session_id.to_string() });
+    }),
+
+    /// Fetch a project's VCS info + dirty files (VCS status page).
+    fetch_vcs: qt_method!(fn fetch_vcs(&self, directory: QString) {
+        self.push(Cmd::FetchVcs { directory: directory.to_string() });
+    }),
+
+    /// VCS status payload `{directory, data}` (fetch when `vcsVersion`
+    /// changed); `data` is `{info, files}` or an error object.
+    vcs_json: qt_method!(fn vcs_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(
+                nested_payload("directory", &g.vcs_dir, &g.vcs_json)
+                    .to_string()
+                    .as_str(),
+            ),
+            Err(_) => QString::from("{\"directory\":\"\",\"data\":{}}"),
+        }
+    }),
+
+    /// Fetch a project's working-tree diffs (VCS status page detail).
+    fetch_vcs_diff: qt_method!(fn fetch_vcs_diff(&self, directory: QString) {
+        self.push(Cmd::FetchVcsDiff { directory: directory.to_string() });
+    }),
+
+    /// VCS diff payload `{directory, data}` (fetch when `vcsDiffVersion`
+    /// changed); `data` is the JSON array of FileDiff.Info or an error.
+    vcs_diff_json: qt_method!(fn vcs_diff_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(
+                nested_payload("directory", &g.vcs_diff_dir, &g.vcs_diff_json)
+                    .to_string()
+                    .as_str(),
+            ),
+            Err(_) => QString::from("{\"directory\":\"\",\"data\":[]}"),
+        }
     }),
 
     /// Decode a QR image captured by the camera.

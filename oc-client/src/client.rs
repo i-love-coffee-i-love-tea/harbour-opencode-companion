@@ -22,6 +22,10 @@
 //! - `POST /api/session/{id}/compact`    — queue a compaction summary
 //! - `GET  /api/session/{id}/diff`       — per-file diffs of the session's
 //!   turns (`{data: [FileDiff.Info]}`: file, patch, additions, deletions, status)
+//! - `GET  /api/session/{id}/context/usage` — context-window usage (meter)
+//! - `GET  /api/experimental/automation` — scheduled jobs (automations page)
+//! - `GET  /api/vcs` `/api/vcs/status` `/api/vcs/diff` — project branch,
+//!   dirty files and working-tree diffs (`location[directory]=…` queries)
 //! - `GET  /api/project`                 — projects known to the server (bare array)
 //! - `GET  /api/permission/saved`        — saved "always allow" permissions
 //!   (`projectID` query → `{data: [PermissionSaved.Info]}`)
@@ -197,6 +201,40 @@ impl Client {
     /// JSON: the trigger/action variants are rendered straight from it.
     pub async fn list_automations(&self) -> Result<Vec<serde_json::Value>, String> {
         self.get_json("/api/experimental/automation").await
+    }
+
+    /// `GET /api/vcs?location[directory]=…` — repository info of the
+    /// project that owns a directory: `{provider, branch:{current, default}}`.
+    pub async fn vcs_info(&self, directory: &str) -> Result<serde_json::Value, String> {
+        self.get_json(&format!("/api/vcs?location[directory]={}", urlencode(directory)))
+            .await
+    }
+
+    /// `GET /api/vcs/status?…` — the project's dirty files
+    /// (`[{file, additions, deletions, status}]`; empty when the tree is clean).
+    pub async fn vcs_status(&self, directory: &str) -> Result<Vec<serde_json::Value>, String> {
+        self.get_json(&format!(
+            "/api/vcs/status?location[directory]={}",
+            urlencode(directory)
+        ))
+        .await
+    }
+
+    /// `GET /api/vcs/diff?…mode=working&context=3` — per-file working-tree
+    /// diffs in the same `FileDiff.Info` shape as the session diff (`more`
+    /// marks server-truncated patches). The server answers 404 when there
+    /// is nothing to show — mapped here to an empty list.
+    pub async fn vcs_diff(&self, directory: &str) -> Result<Vec<serde_json::Value>, String> {
+        let path = format!(
+            "/api/vcs/diff?location[directory]={}&mode=working&context=3",
+            urlencode(directory)
+        );
+        match self.get_value(&path).await {
+            Ok(v) => serde_json::from_value(unwrap_data(v))
+                .map_err(|e| format!("GET {path}: unexpected shape: {e}")),
+            Err(e) if e.contains("404") => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
     }
 
     /// `GET /api/experimental/session/{id}/context/usage` — context-window
@@ -1073,8 +1111,31 @@ mod ext_tests {
     }
 
     #[test]
-    fn list_automations_unwraps_data_envelope() {
-        let m = spawn_mock(vec![(
+    fn vcs_endpoints_and_clean_tree() {
+        let m = spawn_mock(vec![
+            // routes match by prefix — the specific ones must come first;
+            // a clean tree answers 404, which the client maps to "no diffs".
+            ("/api/vcs/status", 200, "{\"data\":[{\"file\":\"a.rs\",\"additions\":2,\"deletions\":1,\"status\":\"modified\"}]}"),
+            ("/api/vcs/diff", 404, ""),
+            ("/api/vcs", 200, "{\"data\":{\"provider\":\"git\",\"branch\":{\"current\":\"main\",\"default\":\"main\"}}}"),
+        ]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let info = c.vcs_info("/x").await.unwrap();
+            assert_eq!(info["branch"]["current"], "main");
+            let st = c.vcs_status("/x").await.unwrap();
+            assert_eq!(st[0]["file"], "a.rs");
+            let df = c.vcs_diff("/x").await.unwrap();
+            assert!(df.is_empty());
+        });
+        let hits = m.hits.lock().unwrap();
+        let d = hits.iter().find(|h| h.path.starts_with("/api/vcs/diff")).unwrap();
+        assert!(d.path.contains("mode=working") && d.path.contains("context=3"), "{}", d.path);
+    }
+
+    #[test]
+    fn list_automations_unwraps_data_envelope() {        let m = spawn_mock(vec![(
             "/api/experimental/automation",
             200,
             "{\"data\":[{\"id\":\"aut_1\",\"name\":\"nightly\",\"status\":\"active\",\"trigger\":{\"type\":\"cron\",\"cron\":\"0 9 * * 1-5\"}}]}",
