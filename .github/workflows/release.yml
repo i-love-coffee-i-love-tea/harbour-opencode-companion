@@ -8,19 +8,52 @@ on:
     inputs:
       tag:
         description: 'Version tag (e.g. v0.1.0)'
-        required: false
+        required: true
         type: string
 
 permissions:
   contents: write
 
 jobs:
+  version-check:
+    name: Version Consistency Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Check version consistency
+        run: |
+          CARGO_VERSION=$(sed -n '/^\[workspace.package\]$/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          SPEC_VERSION=$(grep '^Version:' rpm/harbour-opencode-companion.spec | awk '{print $2}')
+          APPDATA_VERSION=$(grep -oP '<release\s+version="\K[^"]+' rpm/harbour-opencode-companion.appdata.xml | head -1)
+          echo "App version: $CARGO_VERSION"
+          echo "Spec version: $SPEC_VERSION"
+          echo "AppData version: $APPDATA_VERSION"
+          if [ "$CARGO_VERSION" != "$SPEC_VERSION" ] || [ "$CARGO_VERSION" != "$APPDATA_VERSION" ]; then
+            echo "ERROR: Version mismatch! Cargo=$CARGO_VERSION, Spec=$SPEC_VERSION, AppData=$APPDATA_VERSION"
+            exit 1
+          fi
+
+      - name: Check tag matches version
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION=$(sed -n '/^\[workspace.package\]$/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$VERSION" != "$TAG" ]; then
+            echo "ERROR: releasing $TAG but the app version is v$VERSION — artifacts would disagree with the release name."
+            exit 1
+          fi
+
   test:
     name: Run Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,12 +67,22 @@ jobs:
             exit 1
           fi
 
+      # Serial threads: env-var-mutating tests vs concurrent getenv is a
+      # flake source (see build.yml). Failures annotated for anonymous reading.
       - name: Run cargo test
-        run: cargo test -p oc-client
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          cargo test -p oc-client -- --test-threads=1 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            sed -n '/^failures:/,$p' test.log | head -60 | sed 's/%/%25/g; s/^/::error::/'
+          fi
+          exit $status
 
   build-rpm:
     name: Build RPM (${{ matrix.arch }})
-    needs: test
+    needs: [version-check, test]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -48,6 +91,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           submodules: recursive
 
       - name: Build RPM package

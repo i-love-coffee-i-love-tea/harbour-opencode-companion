@@ -54,12 +54,25 @@ jobs:
 
       # oc-client is pure Rust (no Qt bindings) and host-testable; the
       # app crate itself only cross-compiles for Sailfish (sfdk builds it).
+      # Serial test threads: some tests mutate process-wide env vars
+      # (XDG_CONFIG_HOME, OPENCODE_SETTINGS_PATH) and getenv/setenv racing
+      # other threads' reqwest proxy lookups is a known flake source.
+      # Failing output is echoed as check annotations because log download
+      # requires authentication while annotations do not.
       - name: Run cargo test
-        run: cargo test -p oc-client
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          cargo test -p oc-client -- --test-threads=1 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            sed -n '/^failures:/,$p' test.log | head -60 | sed 's/%/%25/g; s/^/::error::/'
+          fi
+          exit $status
 
   build-rpm:
     name: Build RPM (${{ matrix.arch }})
-    needs: test
+    needs: [version-check, test]
     runs-on: ubuntu-latest
     strategy:
       matrix:
