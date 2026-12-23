@@ -784,6 +784,9 @@ Page {
             // (GET …/context/usage, refetched whenever a run/compaction ends).
             // Bar turns highlight-colored near 70 %, red when the server's
             // compaction trigger is reached. Tap for the full breakdown.
+            // The headline (percent) stays on its own line — short enough to
+            // end before the display notch; tokens & compaction details go
+            // to the second line.
             Column {
                 id: ctxMeter
                 visible: page.usage !== null && page.usage.window
@@ -817,12 +820,18 @@ Page {
 
                 Label {
                     width: parent.width
+                    text: "context " + Math.round(ctxMeter.ratio * 100) + "%"
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                }
+
+                Label {
+                    width: parent.width
                     text: {
                         var u = page.usage
                         if (!u || !u.window) return ""
                         var w = ctxMeter.w
-                        var s = "context " + Math.round(ctxMeter.ratio * 100) + "%  ·  "
-                                + page.fmtTokens(w.measured) + " / " + page.fmtTokens(w.limit)
+                        var s = page.fmtTokens(w.measured) + " / " + page.fmtTokens(w.limit)
                         if (w.compactionTrigger)
                             s += "  ·  compacts at " + page.fmtTokens(w.compactionTrigger)
                         if (u.compactionCount > 0)
