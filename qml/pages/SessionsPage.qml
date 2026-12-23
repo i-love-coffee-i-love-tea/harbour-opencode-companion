@@ -150,6 +150,10 @@ Page {
                 onClicked: pageStack.push(Qt.resolvedUrl("StatsPage.qml"))
             }
             MenuItem {
+                text: "Automations"
+                onClicked: pageStack.push(Qt.resolvedUrl("AutomationsPage.qml"))
+            }
+            MenuItem {
                 text: "Disconnect"
                 onClicked: {
                     bridge.disconnect_server()

@@ -191,6 +191,14 @@ impl Client {
             .await
     }
 
+    /// `GET /api/experimental/automation` — all automation jobs of the
+    /// server (`{id, name, directory, trigger, action, status, nextDueAt,
+    /// runCount, lastRunAt, lastOutcome, lastOutput, …}`). Kept as raw
+    /// JSON: the trigger/action variants are rendered straight from it.
+    pub async fn list_automations(&self) -> Result<Vec<serde_json::Value>, String> {
+        self.get_json("/api/experimental/automation").await
+    }
+
     /// `GET /api/session` — all sessions known to the server.
     pub async fn list_sessions(&self) -> Result<Vec<Session>, String> {
         self.get_json("/api/session").await
@@ -1036,6 +1044,21 @@ mod ext_tests {
         assert_eq!(del.path, "/api/permission/saved/ps1");
         let d = hits.iter().find(|h| h.path == "/api/session/ses_1/diff?context=3").unwrap();
         assert_eq!(d.method, "GET");
+    }
+
+    #[test]
+    fn list_automations_unwraps_data_envelope() {
+        let m = spawn_mock(vec![(
+            "/api/experimental/automation",
+            200,
+            "{\"data\":[{\"id\":\"aut_1\",\"name\":\"nightly\",\"status\":\"active\",\"trigger\":{\"type\":\"cron\",\"cron\":\"0 9 * * 1-5\"}}]}",
+        )]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let autos = rt.block_on(async { c.list_automations().await.unwrap() });
+        assert_eq!(autos.len(), 1);
+        assert_eq!(autos[0]["status"], "active");
+        assert_eq!(autos[0]["trigger"]["cron"], "0 9 * * 1-5");
     }
 
     #[test]

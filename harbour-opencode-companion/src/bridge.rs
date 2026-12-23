@@ -83,6 +83,8 @@ pub enum Cmd {
     FetchSessionDiff {
         sessionId: String,
     },
+    /// Fetch all automation jobs (`GET /api/experimental/automation`).
+    FetchAutomations,
     Interrupt,
     /// Answer a pending permission request (`decision`: once|always|reject;
     /// empty `message` = no note attached).
@@ -157,6 +159,9 @@ pub struct Shared {
     /// Statistics response or error JSON and its change counter.
     pub stats_json: String,
     pub stats_version: u64,
+    /// Automation list (`[Automation.Info]`) or error JSON and its counter.
+    pub automations_json: String,
+    pub automations_version: u64,
     /// Bumped whenever a session is opened or closed (the worker's
     /// `open_session_into` / `close_current`); QML watches it to navigate.
     pub open_version: u64,
@@ -326,6 +331,7 @@ pub struct AppBridge {
             "diffVersion": guard.diff_version,
             "pairingVersion": guard.pairing_version,
             "statsVersion": guard.stats_version,
+            "automationsVersion": guard.automations_version,
             "openVersion": guard.open_version,
         });
         QString::from(json.to_string().as_str())
@@ -405,6 +411,11 @@ pub struct AppBridge {
         self.push(Cmd::FetchStats);
     }),
 
+    /// Fetch all automation jobs of the server (automations page).
+    fetch_automations: qt_method!(fn fetch_automations(&self) {
+        self.push(Cmd::FetchAutomations);
+    }),
+
     /// Decode a QR image captured by the camera.
     decode_qr: qt_method!(fn decode_qr(&self, path: QString) {
         self.push(Cmd::DecodeQr { path: path.to_string() });
@@ -420,6 +431,13 @@ pub struct AppBridge {
     stats_json: qt_method!(fn stats_json(&self) -> QString {
         match self.shared.lock() {
             Ok(g) => QString::from(g.stats_json.as_str()),
+            Err(_) => QString::from("{\"error\":\"bridge unavailable\"}"),
+        }
+    }),
+
+    automations_json: qt_method!(fn automations_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.automations_json.as_str()),
             Err(_) => QString::from("{\"error\":\"bridge unavailable\"}"),
         }
     }),

@@ -329,6 +329,30 @@ impl State {
                     }
                 }
             }
+            Cmd::FetchAutomations => {
+                let Some(client) = self.client.clone() else {
+                    set(shared, |s| {
+                        s.automations_json =
+                            serde_json::json!({"error":"not connected"}).to_string();
+                        s.automations_version += 1;
+                    });
+                    return;
+                };
+                match client.list_automations().await {
+                    Ok(autos) => set(shared, |s| {
+                        s.automations_json =
+                            serde_json::json!({"data": autos}).to_string();
+                        s.automations_version += 1;
+                    }),
+                    Err(e) => {
+                        log::warn!("automations fetch failed: {e}");
+                        set(shared, |s| {
+                            s.automations_json = serde_json::json!({"error": e}).to_string();
+                            s.automations_version += 1;
+                        });
+                    }
+                }
+            }
             Cmd::DecodeQr { path } => {
                 set(shared, |s| {
                     s.pairing_json = serde_json::json!({"status":"decoding"}).to_string();
