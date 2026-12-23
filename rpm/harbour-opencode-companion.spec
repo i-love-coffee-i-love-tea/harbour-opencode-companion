@@ -46,14 +46,16 @@ the phone is a thin monitor and chat client.
 %prep
 %setup -q -n %{name}-%{version}
 
-# >> macros
 # Don't scan the ELF binary for provides (see harbour-notesplus): the scan
 # is pointless work and spurious Qt provides confuse the resolver.
+# NOTE: deliberately NOT wrapped in sfdk's "# >> macros" markers.
+# (rpm expands macros even inside comment lines, so no macro names with
+# percent signs may appear in the prose of this spec.)
 %define __provides_exclude_from ^%{_bindir}/.*$
-# << macros
 
-# Rust target triple per build arch (whisperfish pattern); also used by
-# %install to find the binary deterministically instead of walking target/.
+# Rust target triple per build arch (whisperfish pattern); the install
+# section uses it to find the binary deterministically instead of walking
+# the whole target directory.
 %ifarch %arm
 %define rust_triple armv7-unknown-linux-gnueabihf
 %endif
@@ -145,8 +147,8 @@ if [ -z "$BINARY" ]; then
 fi
 install -m 755 "$BINARY" %{buildroot}%{_bindir}/%{name}
 
-# Remove spurious QtWidgets dependency (belt and braces: --as-needed in
-# %build should already have dropped it).
+# Remove spurious QtWidgets dependency (belt and braces: the as-needed
+# link flags in the build section should already have dropped it).
 patchelf --remove-needed libQt5Widgets.so.5 %{buildroot}%{_bindir}/%{name} 2>/dev/null || true
 echo "=== binary installed: $(date -u +%%H:%%M:%%S) ==="
 
