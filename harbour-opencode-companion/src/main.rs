@@ -109,6 +109,43 @@ fn install_qt_file_logger() {
 }
 
 cpp! {{
+    #include <QtCore/QCoreApplication>
+    #include <QtCore/QLocale>
+    #include <QtCore/QTranslator>
+
+    /// Load `<dir>/<locale>.qm` (full locale first, then bare language) and
+    /// install it, parented to the application object so its lifetime exactly
+    /// matches what QCoreApplication requires. Missing catalogues are fine:
+    /// qsTr() then just returns the English source strings.
+    static void installTranslations(const QString &dir)
+    {
+        QCoreApplication *app = QCoreApplication::instance();
+        if (!app)
+            return;
+        const QString locale = QLocale::system().name();      // e.g. "de_DE"
+        const QString language = locale.section('-', 0, 0);   // e.g. "de"
+        QTranslator *translator = new QTranslator(app);
+        if (translator->load(dir + QLatin1Char('/') + locale + QStringLiteral(".qm"))
+            || translator->load(dir + QLatin1Char('/') + language + QStringLiteral(".qm"))) {
+            app->installTranslator(translator);
+        } else {
+            delete translator;
+        }
+    }
+}}
+
+/// Install the compiled translation catalogues shipped by the RPM
+/// (`/usr/share/<app>/translations`). Must run after the QApplication exists
+/// and before any QML is loaded.
+fn install_translations() {
+    let dir = format!("/usr/share/{APP_NAME}/translations");
+    let dir = QString::from(dir.as_str());
+    unsafe {
+        cpp!([dir as "QString"] { installTranslations(dir); });
+    }
+}
+
+cpp! {{
     #include <Secrets/secretmanager.h>
     #include <Secrets/secret.h>
     #include <Secrets/storesecretrequest.h>
@@ -246,10 +283,11 @@ fn main() {
     // the vendored implementation installs a *stack-local* QTranslator into
     // QCoreApplication and lets it dangle the moment the call returns — every
     // later translation lookup (which QML loading does constantly) is then a
-    // use-after-free. harbour-retrofit does not call it either; translations
-    // are not needed for v1.
+    // use-after-free. Our own install_translations() below leaks nothing:
+    // the translator is heap-allocated and parented to the application.
     let mut app = QmlApp::application(APP_NAME.to_string());
     install_qt_file_logger();
+    install_translations();
 
     // Auto-connect only after QApplication exists. The worker resolves an empty
     // settings password through Sailfish Secret Store before connecting.

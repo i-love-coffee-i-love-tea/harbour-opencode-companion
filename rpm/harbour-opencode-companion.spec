@@ -155,6 +155,15 @@ echo "=== binary installed: $(date -u +%%H:%%M:%%S) ==="
 mkdir -p %{buildroot}%{_datadir}/%{name}/qml
 cp -r qml/* %{buildroot}%{_datadir}/%{name}/qml/
 
+# Compiled translation catalogues, committed to the repo (regenerate with
+# lupdate + lrelease from the SDK — see DEVELOPMENT.md, section i18n). The
+# binary loads them from this directory at startup.
+mkdir -p %{buildroot}%{_datadir}/%{name}/translations
+for qm in translations/*.qm; do
+  [ -f "$qm" ] && install -m 644 "$qm" %{buildroot}%{_datadir}/%{name}/translations/
+done
+echo "=== translations installed: $(date -u +%%H:%%M:%%S) ==="
+
 mkdir -p %{buildroot}%{_datadir}/applications
 cat > %{buildroot}%{_datadir}/applications/%{name}.desktop << EOF
 [Desktop Entry]
@@ -191,6 +200,7 @@ install -m 644 %{_sourcedir}/icons/172x172/%{name}.png %{buildroot}%{_datadir}/i
 %license LICENSE
 %{_bindir}/%{name}
 %{_datadir}/%{name}/qml
+%{_datadir}/%{name}/translations
 %{_datadir}/applications/%{name}.desktop
 %config %{_sysconfdir}/sailjail/permissions/%{name}.profile
 %{_datadir}/metainfo/%{name}.metainfo.xml
