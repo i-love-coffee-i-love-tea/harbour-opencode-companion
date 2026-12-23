@@ -15,6 +15,32 @@ Page {
                           permissions: [], forms: [], jobs: [], agent: null,
                           model: null, models: [] })
     property int feedVersion: -1
+
+    /// Context-window usage of the open session (`…/context/usage`),
+    /// rendered as a meter under the header; null until the first result
+    /// (or on error/old servers — then the meter stays hidden).
+    property var usage: null
+    property int usageVersion: -1
+    /// When the usage was last requested (Date.now) — refetches are
+    /// throttled to one per 5 s so a chatty feed does not spam the API.
+    property real lastUsageFetch: 0
+
+    function fetchUsage() {
+        if (page.sessionId.length === 0) return
+        page.lastUsageFetch = Date.now()
+        bridge.fetch_context_usage(page.sessionId)
+    }
+
+    function loadUsage() {
+        try {
+            var o = JSON.parse(bridge.context_usage_json())
+            if (o.session !== page.sessionId) return
+            var d = o.data
+            page.usage = (d && d.window) ? d : null
+        } catch (e) {
+            // bridge not ready yet
+        }
+    }
     // Stick-to-bottom while the agent streams; cleared when the user
     // scrolls up, restored when they scroll back to the end.
     property bool stickToBottom: true
@@ -633,11 +659,7 @@ Page {
                 title: page.currentTitle.length > 0 ? page.currentTitle : "Chat"
                 description: {
                     if (page.feed.busy) return "working…"
-                    var s = msgModel.count + " messages"
-                    var ctx = page.feed.context_tokens
-                    if (ctx !== undefined && ctx !== null)
-                        s += "  ·  ctx " + page.fmtTokens(ctx)
-                    return s
+                    return msgModel.count + " messages"
                 }
             }
 
@@ -651,6 +673,67 @@ Page {
                 elide: Text.ElideMiddle
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
+            }
+
+            // ---- context meter ---------------------------------------------
+            // How much of the model's context window this session occupies
+            // (GET …/context/usage, refetched whenever a run/compaction ends).
+            // Bar turns highlight-colored near 70 %, red when the server's
+            // compaction trigger is reached. Tap for the full breakdown.
+            Column {
+                id: ctxMeter
+                visible: page.usage !== null && page.usage.window
+                         && page.usage.window.limit > 0
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                x: Theme.horizontalPageMargin
+                spacing: Theme.paddingSmall
+
+                property var w: page.usage !== null ? page.usage.window : null
+                property real ratio: w && w.limit > 0
+                                     ? Math.min(1, w.measured / w.limit) : 0
+                property real trigRatio: w && w.limit > 0 && w.compactionTrigger
+                                         ? w.compactionTrigger / w.limit : 0
+
+                Rectangle {
+                    width: parent.width
+                    height: 6
+                    radius: 3
+                    color: Theme.rgba(Theme.secondaryColor, 0.2)
+
+                    Rectangle {
+                        width: parent.width * ctxMeter.ratio
+                        height: parent.height
+                        radius: parent.radius
+                        color: ctxMeter.trigRatio > 0 && ctxMeter.ratio >= ctxMeter.trigRatio
+                               ? Theme.errorColor
+                               : (ctxMeter.ratio >= 0.7 ? Theme.highlightColor
+                                                        : Theme.secondaryHighlightColor)
+                    }
+                }
+
+                Label {
+                    width: parent.width
+                    text: {
+                        var u = page.usage
+                        if (!u || !u.window) return ""
+                        var w = ctxMeter.w
+                        var s = "context " + Math.round(ctxMeter.ratio * 100) + "%  ·  "
+                                + page.fmtTokens(w.measured) + " / " + page.fmtTokens(w.limit)
+                        if (w.compactionTrigger)
+                            s += "  ·  compacts at " + page.fmtTokens(w.compactionTrigger)
+                        if (u.compactionCount > 0)
+                            s += "  ·  " + u.compactionCount + "\u00d7 compacted"
+                        return s
+                    }
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    elide: Text.ElideRight
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: usageDialog.open()
+                }
             }
 
             // Session actions as small text links under the path: compact
@@ -1433,6 +1516,80 @@ Page {
     // metadata{}, message?} — raw JSON from the feed, unknown fields ignored.
     // Decisions per the server's Permission.Reply enum: once|always|reject.
 
+    // ---- context usage details -------------------------------------------------
+    // Opened by tapping the header meter: the raw numbers behind the bar.
+    // "Refresh" re-fetches (e.g. right after a manual compact).
+
+    Dialog {
+        id: usageDialog
+
+        function rows() {
+            var u = page.usage
+            if (!u || !u.window) return []
+            var w = u.window
+            var out = []
+            out.push({ k: "window", v: w.measured + " / " + w.limit + " tokens" })
+            if (w.compactionTrigger)
+                out.push({ k: "compaction",
+                           v: "triggers at " + w.compactionTrigger
+                             + ", reserve " + (w.reserve || 0) })
+            out.push({ k: "compacted",
+                       v: (u.compactionCount || 0) > 0
+                          ? u.compactionCount + " times" : "not yet" })
+            if (u.estimatedTotal !== undefined)
+                out.push({ k: "estimated total", v: u.estimatedTotal + " tokens" })
+            var c = u.cache || null
+            if (c && c.session)
+                out.push({ k: "cache (session)",
+                           v: ((c.session.input || 0) + " input, "
+                               + (c.session.cacheRead || 0) + " cache read") })
+            if (c && c.misses)
+                out.push({ k: "cache misses", v: "" + c.misses })
+            if (w.lastOutput !== undefined || w.lastReasoning !== undefined)
+                out.push({ k: "last step",
+                           v: (w.lastOutput || 0) + " output, "
+                             + (w.lastReasoning || 0) + " reasoning tokens" })
+            if (w.model && w.model.id)
+                out.push({ k: "model",
+                           v: (w.model.providerID || "") + "/" + w.model.id
+                             + (w.model.variant && w.model.variant !== "default"
+                                ? "#" + w.model.variant : "") })
+            return out
+        }
+
+        onAccepted: page.fetchUsage()
+
+        DialogHeader {
+            title: "Context usage"
+            acceptText: "Refresh"
+        }
+
+        Repeater {
+            model: usageDialog.rows()
+            delegate: Row {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                spacing: Theme.paddingMedium
+
+                Label {
+                    width: parent.width * 0.38
+                    text: modelData.k
+                    font.bold: true
+                    font.pixelSize: Theme.fontSizeSmall
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    width: parent.width * 0.62 - parent.spacing
+                    text: modelData.v
+                    wrapMode: Text.Wrap
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
+        }
+    }
+
     Dialog {
         id: permissionDialog
 
@@ -1826,6 +1983,10 @@ Page {
                 return
             }
             page.currentTitle = s.currentTitle || ""
+            if (s.contextUsageVersion !== page.usageVersion) {
+                page.usageVersion = s.contextUsageVersion
+                page.loadUsage()
+            }
             if (s.feedVersion === page.feedVersion) return
             var raw = bridge.feed_json()
             var feed
@@ -1844,6 +2005,10 @@ Page {
             page.modeBusy = false
             page.modelBusy = false
             page.applyMessages(feed.messages)
+            // The window usage changed with the run that just finished (or
+            // with a compaction/model switch — all of them bump the feed);
+            // refetch the meter, throttled.
+            if (!feed.busy && Date.now() - page.lastUsageFetch > 5000) page.fetchUsage()
             var note = feed.note || ""
             if (note !== page.lastNote) {
                 // A new note means the previous submit finished —

@@ -85,6 +85,10 @@ pub enum Cmd {
     },
     /// Fetch all automation jobs (`GET /api/experimental/automation`).
     FetchAutomations,
+    /// Fetch one session's context-window usage for the chat meter.
+    FetchContextUsage {
+        sessionId: String,
+    },
     Interrupt,
     /// Answer a pending permission request (`decision`: once|always|reject;
     /// empty `message` = no note attached).
@@ -162,6 +166,11 @@ pub struct Shared {
     /// Automation list (`[Automation.Info]`) or error JSON and its counter.
     pub automations_json: String,
     pub automations_version: u64,
+    /// Context usage JSON of one session and its session id
+    /// (`contextUsageVersion` bumps per fetch).
+    pub usage_json: String,
+    pub usage_session: String,
+    pub usage_version: u64,
     /// Bumped whenever a session is opened or closed (the worker's
     /// `open_session_into` / `close_current`); QML watches it to navigate.
     pub open_version: u64,
@@ -332,6 +341,7 @@ pub struct AppBridge {
             "pairingVersion": guard.pairing_version,
             "statsVersion": guard.stats_version,
             "automationsVersion": guard.automations_version,
+            "contextUsageVersion": guard.usage_version,
             "openVersion": guard.open_version,
         });
         QString::from(json.to_string().as_str())
@@ -416,6 +426,11 @@ pub struct AppBridge {
         self.push(Cmd::FetchAutomations);
     }),
 
+    /// Fetch one session's context-window usage (chat meter).
+    fetch_context_usage: qt_method!(fn fetch_context_usage(&self, session_id: QString) {
+        self.push(Cmd::FetchContextUsage { sessionId: session_id.to_string() });
+    }),
+
     /// Decode a QR image captured by the camera.
     decode_qr: qt_method!(fn decode_qr(&self, path: QString) {
         self.push(Cmd::DecodeQr { path: path.to_string() });
@@ -439,6 +454,20 @@ pub struct AppBridge {
         match self.shared.lock() {
             Ok(g) => QString::from(g.automations_json.as_str()),
             Err(_) => QString::from("{\"error\":\"bridge unavailable\"}"),
+        }
+    }),
+
+    /// Context usage payload `{session, data}` (fetch when
+    /// `contextUsageVersion` changed). `data` is the usage object or an
+    /// error object.
+    context_usage_json: qt_method!(fn context_usage_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(
+                nested_payload("session", &g.usage_session, &g.usage_json)
+                    .to_string()
+                    .as_str(),
+            ),
+            Err(_) => QString::from("{\"session\":\"\",\"data\":{}}"),
         }
     }),
 

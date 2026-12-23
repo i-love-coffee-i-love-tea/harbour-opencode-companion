@@ -199,6 +199,18 @@ impl Client {
         self.get_json("/api/experimental/automation").await
     }
 
+    /// `GET /api/experimental/session/{id}/context/usage` — context-window
+    /// usage of one session (`window.{measured,limit,compactionTrigger,
+    /// reserve}`, `compacted`, `compactionCount`, `cache`, `estimatedTotal`).
+    /// Raw JSON for the chat's usage meter.
+    pub async fn context_usage(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        self.get_json(&format!(
+            "/api/experimental/session/{}/context/usage",
+            urlencode(session_id)
+        ))
+        .await
+    }
+
     /// `GET /api/session` — all sessions known to the server.
     pub async fn list_sessions(&self) -> Result<Vec<Session>, String> {
         self.get_json("/api/session").await
@@ -1044,6 +1056,20 @@ mod ext_tests {
         assert_eq!(del.path, "/api/permission/saved/ps1");
         let d = hits.iter().find(|h| h.path == "/api/session/ses_1/diff?context=3").unwrap();
         assert_eq!(d.method, "GET");
+    }
+
+    #[test]
+    fn context_usage_unwraps_data_envelope() {
+        let m = spawn_mock(vec![(
+            "/api/experimental/session/ses_1/context/usage",
+            200,
+            "{\"data\":{\"sessionID\":\"ses_1\",\"compacted\":false,\"window\":{\"measured\":145945,\"limit\":200000,\"compactionTrigger\":160000}}}",
+        )]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let u = rt.block_on(async { c.context_usage("ses_1").await.unwrap() });
+        assert_eq!(u["window"]["limit"], 200000);
+        assert_eq!(u["window"]["measured"], 145945);
     }
 
     #[test]

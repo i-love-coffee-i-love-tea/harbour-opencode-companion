@@ -329,6 +329,24 @@ impl State {
                     }
                 }
             }
+            Cmd::FetchContextUsage { sessionId } => {
+                let Some(client) = self.client.clone() else { return };
+                match client.context_usage(&sessionId).await {
+                    Ok(usage) => set(shared, |s| {
+                        s.usage_json = usage.to_string();
+                        s.usage_session = sessionId.clone();
+                        s.usage_version += 1;
+                    }),
+                    Err(e) => {
+                        log::warn!("context usage of {sessionId}: {e}");
+                        set(shared, |s| {
+                            s.usage_json = serde_json::json!({"error": e}).to_string();
+                            s.usage_session = sessionId.clone();
+                            s.usage_version += 1;
+                        });
+                    }
+                }
+            }
             Cmd::FetchAutomations => {
                 let Some(client) = self.client.clone() else {
                     set(shared, |s| {
