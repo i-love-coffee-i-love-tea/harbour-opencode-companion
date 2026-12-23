@@ -19,6 +19,10 @@ reqwest = { version = "=0.11.24", default-features = false, features = ["json", 
 futures-util = "=0.3.31"
 
 [profile.release]
-opt-level = 2
-lto = false
+# Size-first release profile (audit: strip binary, trim RPM): "s" optimises
+# for size, thin LTO + a single codegen unit let the linker drop dead code
+# across crates without a full-LTO build time blow-up.
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
 strip = true
