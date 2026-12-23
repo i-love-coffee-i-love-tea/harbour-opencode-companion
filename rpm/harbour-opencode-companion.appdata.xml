@@ -28,7 +28,7 @@
     </p>
   </description>
   <launchable type="desktop-id">harbour-opencode-companion.desktop</launchable>
-  <url type="homepage">https://github.com/gobuki/harbour-opencode-companion</url>
+  <url type="homepage">https://github.com/i-love-coffee-i-love-tea/harbour-opencode-companion</url>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <developer id="org.gobuki">

@@ -4,7 +4,7 @@ Version:    0.2.0
 Release:    17
 Group:      Applications
 License:    MIT
-URL:        https://github.com/gobuki/harbour-opencode-companion
+URL:        https://github.com/i-love-coffee-i-love-tea/harbour-opencode-companion
 Source0:    %{name}-%{version}.tar.bz2
 Requires:   sailfishsilica-qt5
 Requires:   libsailfishsecrets
