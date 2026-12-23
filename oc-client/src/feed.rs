@@ -290,6 +290,16 @@ pub struct FeedState {
     /// Tool call ids already resolved to a part (input.ended may arrive
     /// before/after input.started depending on timing).
     tool_names: HashMap<String, String>,
+    /// Whether an execution is currently running (`session.execution.started`
+    /// seen, no terminal event yet).
+    exec_open: bool,
+    /// The assistant message accumulating the running execution. The v2
+    /// stream gives every LLM step its own `assistantMessageID`; the feed
+    /// folds all step messages of one execution into a single assistant
+    /// message — the shape the history uses after a refetch, and what makes
+    /// the chat's activity grouping behave as intended: everything between
+    /// two text responses becomes one group.
+    turn_mid: Option<String>,
 }
 
 impl Default for Feed {
@@ -329,6 +339,8 @@ impl FeedState {
         self.streams.clear();
         self.tools.clear();
         self.tool_names.clear();
+        self.exec_open = false;
+        self.turn_mid = None;
         for m in messages {
             let mut parts = Vec::new();
             let role = match m.kind.as_str() {
@@ -446,6 +458,26 @@ impl FeedState {
     /// events are counted, never silently dropped.
     pub fn apply<'a>(&mut self, ev: &'a EventEnvelope) -> Option<&'a str> {
         match ev.kind.as_str() {
+            // One execution = one assistant message (see `turn_mid`): the
+            // server opens a fresh assistantMessageID per LLM step, so the
+            // first step's message id is remembered until the execution ends
+            // and every later step's parts are folded into it.
+            "session.execution.started" => {
+                self.feed.busy = true;
+                self.exec_open = true;
+                self.turn_mid = None;
+                None
+            }
+            "session.execution.succeeded" | "session.execution.failed"
+            | "session.execution.interrupted" => {
+                self.feed.busy = false;
+                self.exec_open = false;
+                self.turn_mid = None;
+                for m in &mut self.feed.messages {
+                    m.live = false;
+                }
+                None
+            }
             "session.step.started" => {
                 self.feed.busy = true;
                 if let Some(id) = ev.assistant_message_id() {
@@ -533,6 +565,8 @@ impl FeedState {
                 let finish = ev.data.get("finish").and_then(|v| v.as_str()).unwrap_or("");
                 if finish != "tool-calls" {
                     self.feed.busy = false;
+                    self.exec_open = false;
+                    self.turn_mid = None;
                     for m in &mut self.feed.messages {
                         m.live = false;
                     }
@@ -541,6 +575,8 @@ impl FeedState {
             }
             "session.idle" => {
                 self.feed.busy = false;
+                self.exec_open = false;
+                self.turn_mid = None;
                 for m in &mut self.feed.messages {
                     m.live = false;
                 }
@@ -548,6 +584,8 @@ impl FeedState {
             }
             "session.error" => {
                 self.feed.busy = false;
+                self.exec_open = false;
+                self.turn_mid = None;
                 self.feed.note = Some(human_error(&ev.data));
                 None
             }
@@ -603,6 +641,21 @@ impl FeedState {
         if let Some(&idx) = self.msg_index.get(id) {
             return idx;
         }
+        // Fold later steps of a running execution into the message that
+        // started it: register the step's message id at the turn message's
+        // index instead of creating a second bubble. All part maps are
+        // keyed by the step's own message id, whose lookups now land on the
+        // turn message — parts simply append in arrival order.
+        if role == Role::Assistant && self.exec_open {
+            if let Some(turn) = self.turn_mid.clone() {
+                if turn != id {
+                    if let Some(&idx) = self.msg_index.get(&turn) {
+                        self.msg_index.insert(id.to_string(), idx);
+                        return idx;
+                    }
+                }
+            }
+        }
         let model = ev
             .data
             .get("model")
@@ -628,6 +681,9 @@ impl FeedState {
         };
         self.msg_index.insert(id.to_string(), self.feed.messages.len());
         self.feed.messages.push(view);
+        if role == Role::Assistant && self.exec_open && self.turn_mid.is_none() {
+            self.turn_mid = Some(id.to_string());
+        }
         self.feed.messages.len() - 1
     }
 
@@ -967,6 +1023,77 @@ mod tests {
         assert!(st.feed.busy, "tool-calls finish must keep busy until the next step ends");
         st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "finish": "stop"})));
         assert!(!st.feed.busy);
+    }
+
+    #[test]
+    fn execution_steps_fold_into_one_message() {
+        // Live server shape (captured 2026-12-23): every LLM step of one
+        // execution has its own assistantMessageID. The feed must present
+        // the execution as ONE assistant message whose parts arrive in
+        // order — reasoning and tools then group between the text parts.
+        let mut st = FeedState::new();
+        st.apply(&ev("session.execution.started", json!({"sessionID": "ses_1"})));
+
+        // Step 1: reasoning, narration text, tool call.
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1"})));
+        st.apply(&ev("session.reasoning.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 0})));
+        st.apply(&ev("session.reasoning.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 0, "text": "think 1"})));
+        st.apply(&ev("session.text.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 1})));
+        st.apply(&ev("session.text.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "ordinal": 1, "text": "I will run pwd."})));
+        st.apply(&ev("session.tool.input.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "id": "c1", "name": "shell"})));
+        st.apply(&ev("session.tool.success", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "id": "c1"})));
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_1", "finish": "tool-calls"})));
+
+        // Step 2: new message id, no text at all.
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_2"})));
+        st.apply(&ev("session.reasoning.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_2", "ordinal": 0})));
+        st.apply(&ev("session.reasoning.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_2", "ordinal": 0, "text": "think 2"})));
+        st.apply(&ev("session.tool.input.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_2", "id": "c2", "name": "shell"})));
+        st.apply(&ev("session.tool.success", json!({"sessionID": "ses_1", "assistantMessageID": "msg_2", "id": "c2"})));
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_2", "finish": "tool-calls"})));
+
+        // Step 3: final answer.
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_3"})));
+        st.apply(&ev("session.text.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_3", "ordinal": 0})));
+        st.apply(&ev("session.text.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_3", "ordinal": 0, "text": "Done."})));
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_3", "finish": "stop"})));
+        st.apply(&ev("session.execution.succeeded", json!({"sessionID": "ses_1"})));
+
+        assert_eq!(st.feed.messages.len(), 1, "the whole execution is one message");
+        let m = &st.feed.messages[0];
+        assert_eq!(m.id, "msg_1");
+        assert!(!m.live);
+        let kinds: Vec<&str> = m
+            .parts
+            .iter()
+            .map(|p| match p {
+                PartView::Reasoning { .. } => "reasoning",
+                PartView::Text { .. } => "text",
+                PartView::Tool(_) => "tool",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["reasoning", "text", "tool", "reasoning", "tool", "text"]
+        );
+        // The folded ids resolve to the same message (tool updates landed).
+        match &m.parts[2] {
+            PartView::Tool(t) => assert_eq!(t.status, ToolStatus::Success),
+            other => panic!("expected tool, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn messages_outside_an_execution_stay_separate() {
+        // Without an open execution nothing folds: e.g. two independent
+        // replies must remain two messages.
+        let mut st = FeedState::new();
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_a"})));
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_a", "finish": "stop"})));
+        st.apply(&ev("session.step.started", json!({"sessionID": "ses_1", "assistantMessageID": "msg_b"})));
+        st.apply(&ev("session.step.ended", json!({"sessionID": "ses_1", "assistantMessageID": "msg_b", "finish": "stop"})));
+        assert_eq!(st.feed.messages.len(), 2);
     }
 
     #[test]

@@ -192,11 +192,15 @@ Page {
                             rowText: p.text || "", rowStart: -1,
                             rowRunning: false, rowFailed: false })
             } else {
+                // A text part with nothing to show (empty/whitespace-only —
+                // a step that streamed no real answer) renders nothing and
+                // must NOT break the activity group.
+                var raw = p.text !== undefined ? p.text : (p.raw || "")
+                if (p.kind === "text" && raw.trim().length === 0) continue
                 pushRun(rows, message, run)
                 run = []
                 // Text-ish parts split into prose/code segments; code
                 // segments render as horizontally scrollable rows.
-                var raw = p.text !== undefined ? p.text : (p.raw || "")
                 var segs = MD.mdSegments(raw)
                 for (var s = 0; s < segs.length; s++) {
                     rows.push({ rowType: segs[s].type, rowIdx: i, rowPart: {},
