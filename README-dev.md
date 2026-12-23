@@ -14,7 +14,7 @@ Cargo workspace
 │   ├── client.rs       HTTP + SSE client (reqwest, Basic auth)
 │   ├── json.rs         nested JSON payload construction and tests
 │   ├── stats.rs        typed session statistics views
-│   └── settings.rs     Sailjail-qualified connection settings with legacy migration
+│   └── settings.rs     Sailjail-qualified connection settings
 ├── harbour-opencode-companion/   the Sailfish binary
 │   ├── bridge.rs       QObject exposed to QML as the `bridge` context property
 │   ├── worker.rs       tokio worker thread: SSE loop, commands, feed state
@@ -37,10 +37,9 @@ The Sailjail sandbox stays **enabled** with `Permissions=Internet;Camera;Microph
 
 - The server password is stored in Sailfish Secret Store as a standalone
   device-lock secret. Settings use the Sailjail-qualified
-  `org.gobuki/harbour-opencode-companion` directory; the legacy unqualified
-  directory is read as a migration fallback. A `0600` password fallback is
-  used when Secret Store cannot save the password. The password is never
-  logged or hardcoded.
+  `org.gobuki/harbour-opencode-companion` directory. A `0600` password
+  fallback is used when Secret Store cannot save the password. The password
+  is never logged or hardcoded.
 - The connection is plain HTTP on the LAN — the opencode server does not
   serve TLS itself. Do not expose it beyond your LAN.
 - Settings survive reboots; the **port may change** when `opencode serve`

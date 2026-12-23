@@ -2,8 +2,7 @@
 //!
 //! Stored as JSON in the app's config directory with `0600` permissions —
 //! the password is the only secret here, and it never reaches the logs.
-//! The default path includes the Sailjail organization directory; the legacy
-//! unqualified directory is read as a migration fallback.
+//! The path includes the Sailjail organization directory.
 //! `OPENCODE_SETTINGS_PATH` overrides the location for tests and embeddings.
 
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "settings.json";
 const CONFIG_DIR: &str = "org.gobuki/harbour-opencode-companion";
-const LEGACY_CONFIG_DIR: &str = "harbour-opencode-companion";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
@@ -83,13 +81,6 @@ impl Settings {
         Self::config_path(CONFIG_DIR)
     }
 
-    fn legacy_path() -> PathBuf {
-        if std::env::var_os("OPENCODE_SETTINGS_PATH").is_some() {
-            return Self::path();
-        }
-        Self::config_path(LEGACY_CONFIG_DIR)
-    }
-
     fn read(path: &Path) -> Option<Settings> {
         std::fs::read_to_string(path)
             .ok()
@@ -97,17 +88,7 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        let primary = Self::path();
-        if let Some(settings) = Self::read(&primary) {
-            return settings;
-        }
-        let legacy = Self::legacy_path();
-        if legacy != primary {
-            if let Some(settings) = Self::read(&legacy) {
-                return settings;
-            }
-        }
-        Settings::default()
+        Self::read(&Self::path()).unwrap_or_default()
     }
 
     /// Save with owner-only permissions. The directory is created `0700`.
@@ -169,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn sailjail_path_and_legacy_migration() {
+    fn settings_path_is_sailjail_qualified() {
         let _guard = ENV_LOCK.lock().unwrap();
         std::env::remove_var("OPENCODE_SETTINGS_PATH");
         let base = std::env::temp_dir().join(format!(
@@ -182,21 +163,15 @@ mod tests {
         let expected = base.join("org.gobuki/harbour-opencode-companion/settings.json");
         assert_eq!(Settings::path(), expected.clone());
 
-        let legacy = base.join("harbour-opencode-companion/settings.json");
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         let original = Settings {
-            server_url: "http://legacy-host:1234".into(),
+            server_url: "http://some-host:1234".into(),
             username: "opencode".into(),
-            password: "legacy-secret".into(),
+            password: "some-secret".into(),
         };
-        std::fs::write(&legacy, serde_json::to_string(&original).unwrap()).unwrap();
-        assert_eq!(Settings::load(), original.clone());
-
-        let mut migrated = original;
-        migrated.password = "new-secret".into();
-        migrated.save().unwrap();
+        assert_eq!(Settings::load(), Settings::default(), "absent file");
+        original.save().unwrap();
         assert!(expected.exists());
-        assert_eq!(Settings::load(), migrated);
+        assert_eq!(Settings::load(), original);
 
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(&base);
