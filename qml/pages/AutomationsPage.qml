@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import "../utils"
 
 // ---- automation jobs ------------------------------------------------------------
 //
@@ -155,6 +156,8 @@ Page {
             id: contentCol
             width: parent.width
             spacing: Theme.paddingMedium
+
+            NotchGap {}
 
             PageHeader {
                 title: "Automations"

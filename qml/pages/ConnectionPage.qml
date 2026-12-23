@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import "../utils"
 
 Page {
     id: page
@@ -17,6 +18,8 @@ Page {
             id: column
             width: parent.width
             spacing: Theme.paddingMedium
+
+            NotchGap {}
 
             PageHeader {
                 // No title text: the app name is in the header image slot… keep

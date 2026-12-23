@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import "../utils"
 
 // ---- saved permissions manager ----------------------------------------------
 //
@@ -104,6 +105,8 @@ Page {
             id: contentCol
             width: parent.width
             spacing: Theme.paddingSmall
+
+            NotchGap {}
 
             PageHeader {
                 title: "Saved permissions"

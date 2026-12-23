@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import "../utils"
 
 // ---- processes view ---------------------------------------------------------
 //
@@ -90,10 +91,16 @@ Page {
         // the feed version changed.
         model: page.jobs()
 
-        header: PageHeader {
-            title: "Processes"
-            description: page.jobs().length === 0 ? "nothing running"
-                                                  : page.jobs().length + " running"
+        header: Column {
+            width: listView.width
+
+            NotchGap {}
+
+            PageHeader {
+                title: "Processes"
+                description: page.jobs().length === 0 ? "nothing running"
+                                                      : page.jobs().length + " running"
+            }
         }
 
         delegate: Item {

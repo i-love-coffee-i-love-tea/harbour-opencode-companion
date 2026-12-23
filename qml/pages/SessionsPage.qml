@@ -1,5 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import "../utils"
 
 Page {
     id: page
@@ -125,9 +126,15 @@ Page {
         anchors.fill: parent
         clip: true
 
-        header: PageHeader {
-            title: "Sessions"
-            description: page.detail
+        header: Column {
+            width: listView.width
+
+            NotchGap {}
+
+            PageHeader {
+                title: "Sessions"
+                description: page.detail
+            }
         }
 
         PullDownMenu {

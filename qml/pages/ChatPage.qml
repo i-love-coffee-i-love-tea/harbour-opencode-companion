@@ -1,6 +1,7 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 import "../utils/md.js" as MD
+import "../utils"
 
 Page {
     id: page
@@ -755,6 +756,8 @@ Page {
 
         header: Column {
             width: listView.width
+
+            NotchGap {}
 
             PageHeader {
                 title: page.currentTitle.length > 0 ? page.currentTitle : "Chat"
