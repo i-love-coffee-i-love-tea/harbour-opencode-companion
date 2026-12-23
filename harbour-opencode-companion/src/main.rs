@@ -29,7 +29,7 @@ const MAIN_QML: &str = "qml/harbour-opencode-companion.qml";
 fn init_logging() {
     // stderr; the launcher/sfdk environment captures it (journalctl / syslog).
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,oc_client=debug"),
+        env_logger::Env::default().default_filter_or("info,opencode_client=debug"),
     )
     .format_target(false)
     .format_timestamp_millis()
@@ -49,7 +49,7 @@ fn init_logging() {
 /// the includes live in their own block. Remove the whole logger once the
 /// app renders reliably.
 fn install_qt_file_logger() {
-    let path = oc_client::Settings::path().with_file_name("qtlog.txt");
+    let path = opencode_client::Settings::path().with_file_name("qtlog.txt");
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -253,7 +253,7 @@ fn main() {
 
     // Auto-connect only after QApplication exists. The worker resolves an empty
     // settings password through Sailfish Secret Store before connecting.
-    let settings = oc_client::Settings::load();
+    let settings = opencode_client::Settings::load();
     if settings.is_configured() {
         log::info!("auto-connecting to {}", settings.server_url);
         bridge_pinned.borrow().connect(

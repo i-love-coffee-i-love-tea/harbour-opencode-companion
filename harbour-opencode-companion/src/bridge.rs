@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 // exported macros (qt_base_class!, qt_method!, …) and helpers (MO, …),
 // which must be in scope at the use site.
 use qmetaobject::*;
-use oc_client::nested_payload;
+use opencode_client::nested_payload;
 
 /// One request from the QML thread to the worker.
 #[derive(Debug, Clone)]

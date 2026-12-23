@@ -7,7 +7,7 @@ User guide (setup, coupling the CLI with the phone): see
 
 ```
 Cargo workspace
-├── oc-client/          pure Rust protocol client — NO Qt, host-unit-testable
+├── opencode-client/          pure Rust protocol client — NO Qt, host-unit-testable
 │   ├── types.rs        typed views of server objects (verified vs 2.4.4)
 │   ├── sse.rs          incremental SSE framing parser
 │   ├── feed.rs         event → view state machine (the chat feed)
@@ -76,7 +76,7 @@ The Sailfish SDK lives on the dev machine (SSH alias `laptop`):
 Host-side tests for the protocol crate (no Qt needed):
 
 ```sh
-cargo test -p oc-client
+cargo test -p opencode-client
 ```
 
 Dependency versions are pinned to what compiles with the SDK's rustc 1.75 —

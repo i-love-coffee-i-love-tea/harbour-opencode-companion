@@ -32,7 +32,7 @@ fi
 
 cargo_toml="Cargo.toml"
 app_manifest="harbour-opencode-companion/Cargo.toml"
-client_manifest="oc-client/Cargo.toml"
+client_manifest="opencode-client/Cargo.toml"
 spec="rpm/harbour-opencode-companion.spec"
 appdata="rpm/harbour-opencode-companion.appdata.xml"
 changes="rpm/harbour-opencode-companion.changes"

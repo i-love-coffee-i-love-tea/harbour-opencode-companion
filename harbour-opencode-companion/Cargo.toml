@@ -5,7 +5,7 @@ edition = "2021"
 description = "Native Sailfish OS client for a remote opencode server"
 
 [dependencies]
-oc-client = { path = "../oc-client" }
+opencode-client = { path = "../opencode-client" }
 sailors = { path = "../vendor/sailors" }
 qmetaobject = { path = "../vendor/qmetaobject-sfos-rs/qmetaobject" }
 serde_json = { workspace = true }

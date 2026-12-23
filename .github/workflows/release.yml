@@ -73,7 +73,7 @@ jobs:
         env:
           RUST_BACKTRACE: 1
         run: |
-          cargo test -p oc-client -- --test-threads=1 2>&1 | tee test.log
+          cargo test -p opencode-client -- --test-threads=1 2>&1 | tee test.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             sed -n '/^failures:/,$p' test.log | head -60 | sed 's/%/%25/g; s/^/::error::/'

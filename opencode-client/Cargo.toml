@@ -1,5 +1,5 @@
 [package]
-name = "oc-client"
+name = "opencode-client"
 version.workspace = true
 edition = "2021"
 description = "opencode server protocol client for the harbour-opencode-companion Sailfish app (pure Rust, host-testable)"

@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use oc_client::feed::{FeedState, MessageView, PartView, Role};
-use oc_client::settings::Settings;
-use oc_client::types::{EventEnvelope, Session};
+use opencode_client::feed::{FeedState, MessageView, PartView, Role};
+use opencode_client::settings::Settings;
+use opencode_client::types::{EventEnvelope, Session};
 use tokio::sync::mpsc;
 
 use crate::bridge::{Cmd, Shared};
@@ -46,7 +46,7 @@ pub fn spawn(
 
 #[derive(Default)]
 struct State {
-    client: Option<oc_client::Client>,
+    client: Option<opencode_client::Client>,
     sessions: Vec<Session>,
     current: Option<String>,
     feed: FeedState,
@@ -149,7 +149,7 @@ async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
 
 async fn redeem_pairing_url(url: &str) -> Result<(String, String), String> {
     let (base, code) = crate::qr::pairing_parts(url)?;
-    let client = oc_client::Client::new(base.clone(), None);
+    let client = opencode_client::Client::new(base.clone(), None);
     let token = client.redeem_pairing_code(&code).await?;
     Ok((base, token))
 }
@@ -181,7 +181,7 @@ impl State {
             s.connection = "connecting".into();
             s.detail = String::new();
         });
-        let client = oc_client::Client::new(url.clone(), Some((username.clone(), password.clone())));
+        let client = opencode_client::Client::new(url.clone(), Some((username.clone(), password.clone())));
         match client.info().await {
             Ok(info) => {
                 log::info!("connected to opencode {} on {}", info.version, info.hostname.as_deref().unwrap_or("?"));
@@ -805,7 +805,7 @@ impl State {
     /// not in it yet (fresh session, stale list) we fetch the session info.
     async fn fetch_saved_permissions(
         &mut self,
-        client: &oc_client::Client,
+        client: &opencode_client::Client,
         session: &str,
         shared: &Arc<Mutex<Shared>>,
     ) {
@@ -859,7 +859,7 @@ impl State {
         });
     }
 
-    fn start_sse(&mut self, client: oc_client::Client, tx: mpsc::UnboundedSender<WorkerMsg>) {
+    fn start_sse(&mut self, client: opencode_client::Client, tx: mpsc::UnboundedSender<WorkerMsg>) {
         if let Some(stop) = self.sse_stop.take() {
             let _ = stop.send(());
         }
@@ -1025,13 +1025,13 @@ impl State {
             .messages
             .iter()
             .rev()
-            .find(|m| m.role == oc_client::feed::Role::Assistant)
+            .find(|m| m.role == opencode_client::feed::Role::Assistant)
             .map(|m| m.id.clone());
         let Some(mid) = last_id else { return };
         let Ok(detail) = client.message(&current, &mid).await else {
             return;
         };
-        if let Some(tps) = oc_client::feed::compute_tps(detail.tokens.as_ref(), detail.time.as_ref()) {
+        if let Some(tps) = opencode_client::feed::compute_tps(detail.tokens.as_ref(), detail.time.as_ref()) {
             log::info!("message {mid}: {tps} tok/s");
             self.feed.set_tps(&mid, tps);
         }
@@ -1258,9 +1258,9 @@ enum StreamOutcome {
 }
 
 /// Consume one SSE stream until it breaks; report via `tx`.
-async fn run_stream(client: &oc_client::Client, tx: mpsc::UnboundedSender<WorkerMsg>) -> StreamOutcome {
+async fn run_stream(client: &opencode_client::Client, tx: mpsc::UnboundedSender<WorkerMsg>) -> StreamOutcome {
     // Box::pin: the unfold stream's future is not Unpin; Pin<Box<_>> is.
-    let mut stream = match oc_client::client::events(client).await {
+    let mut stream = match opencode_client::client::events(client).await {
         Ok(s) => Box::pin(s),
         Err(e) => return StreamOutcome::Error(e),
     };

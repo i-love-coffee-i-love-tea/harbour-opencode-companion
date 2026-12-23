@@ -52,7 +52,7 @@ jobs:
             exit 1
           fi
 
-      # oc-client is pure Rust (no Qt bindings) and host-testable; the
+      # opencode-client is pure Rust (no Qt bindings) and host-testable; the
       # app crate itself only cross-compiles for Sailfish (sfdk builds it).
       # Serial test threads: some tests mutate process-wide env vars
       # (XDG_CONFIG_HOME, OPENCODE_SETTINGS_PATH) and getenv/setenv racing
@@ -63,7 +63,7 @@ jobs:
         env:
           RUST_BACKTRACE: 1
         run: |
-          cargo test -p oc-client -- --test-threads=1 2>&1 | tee test.log
+          cargo test -p opencode-client -- --test-threads=1 2>&1 | tee test.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             sed -n '/^failures:/,$p' test.log | head -60 | sed 's/%/%25/g; s/^/::error::/'

@@ -1,5 +1,5 @@
 [workspace]
-members = ["oc-client", "harbour-opencode-companion", "vendor/sailors"]
+members = ["opencode-client", "harbour-opencode-companion", "vendor/sailors"]
 resolver = "2"
 
 [workspace.package]
