@@ -122,6 +122,15 @@ jobs:
           SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
         run: skopeo copy "oci:$HOME/.cache/sfdk-sdk-oci:$SDK_IMAGE" "docker-daemon:$SDK_IMAGE"
 
+      # Phases get their own steps on purpose: step durations are visible in
+      # the Actions UI, so a slow run shows WHICH phase is slow (pull vs
+      # prepare vs build) without needing authenticated logs.
+      - name: Pull SDK image
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        env:
+          SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
+        run: docker pull --quiet "$SDK_IMAGE"
+
       # Same invocation as R1tschY/sailfish-build-rpm@v1 (single `mb2 build`,
       # auto-prepare), but logged to a file: job logs need auth to download,
       # annotations do not — see the failure step below.
