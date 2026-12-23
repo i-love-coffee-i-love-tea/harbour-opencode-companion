@@ -46,6 +46,24 @@ the phone is a thin monitor and chat client.
 %prep
 %setup -q -n %{name}-%{version}
 
+# >> macros
+# Don't scan the ELF binary for provides (see harbour-notesplus): the scan
+# is pointless work and spurious Qt provides confuse the resolver.
+%define __provides_exclude_from ^%{_bindir}/.*$
+# << macros
+
+# Rust target triple per build arch (whisperfish pattern); also used by
+# %install to find the binary deterministically instead of walking target/.
+%ifarch %arm
+%define rust_triple armv7-unknown-linux-gnueabihf
+%endif
+%ifarch aarch64
+%define rust_triple aarch64-unknown-linux-gnu
+%endif
+%ifarch %ix86
+%define rust_triple i686-unknown-linux-gnu
+%endif
+
 %build
 
 # qmake setup (following Whisperfish's approach): qttypes tries qmake6 first,
@@ -88,27 +106,49 @@ export PKG_CONFIG_ALLOW_CROSS_i686_unknown_linux_gnu=1
 export PKG_CONFIG_ALLOW_CROSS_armv7_unknown_linux_gnueabihf=1
 export PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu=1
 
+# Serial cargo jobs: every cargo file operation goes through sb2's pseudo
+# server; -j4 traffic on 2-core CI runners is implicated in sb2 pseudo
+# deadlocks that hang the FIRST filesystem walk after compilation (CI hung
+# there repeatedly; harbour-notesplus builds stable with -j1).
+# --as-needed drops the spurious Qt5Widgets NEEDED instead of patchelf
+# rewriting the whole binary later (also the notesplus approach).
+export CARGO_BUILD_JOBS=1
+export RUSTFLAGS="-C link-arg=-Wl,--as-needed"
 rustc --version
 cargo --version
 
-export CARGO_BUILD_JOBS=4
-cargo build --release --locked -p harbour-opencode-companion -j 4
+cargo build --release --locked -p harbour-opencode-companion -j 1
+echo "=== cargo done: $(date -u +%H:%M:%S) ==="
 
 %install
+echo "=== install starts: $(date -u +%H:%M:%S) ==="
 rm -rf %{buildroot}
 mkdir -p %{buildroot}%{_bindir}
 
-# Find the binary — cargo puts it in target/<triple>/release/ when cross-compiling
-BINARY=$(find target -name harbour-opencode-companion -type f -path "*/release/harbour-opencode-companion" | head -1)
+# The binary lives in target/<rust-triple>/release/ when cross-compiling;
+# probe the two known paths. (A `find target` here used to hang for an hour
+# under sb2 pseudo on CI runners — walking 100k+ files one intercepted
+# syscall at a time.)
+BINARY=""
+for candidate in \
+    "target/%{rust_triple}/release/%{name}" \
+    "target/release/%{name}"; do
+  if [ -x "$candidate" ]; then
+    BINARY="$candidate"
+    break
+  fi
+done
 if [ -z "$BINARY" ]; then
-  echo "ERROR: harbour-opencode-companion binary not found in target/"
-  find target -name harbour-opencode-companion -type f
+  echo "ERROR: harbour-opencode-companion binary not found"
+  find target -name harbour-opencode-companion -type f | head -20
   exit 1
 fi
 install -m 755 "$BINARY" %{buildroot}%{_bindir}/%{name}
 
-# Remove spurious QtWidgets dependency (pulled in by cpp_build, not actually used)
+# Remove spurious QtWidgets dependency (belt and braces: --as-needed in
+# %build should already have dropped it).
 patchelf --remove-needed libQt5Widgets.so.5 %{buildroot}%{_bindir}/%{name} 2>/dev/null || true
+echo "=== binary installed: $(date -u +%H:%M:%S) ==="
 
 mkdir -p %{buildroot}%{_datadir}/%{name}/qml
 cp -r qml/* %{buildroot}%{_datadir}/%{name}/qml/
