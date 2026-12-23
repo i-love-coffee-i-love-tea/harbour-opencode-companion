@@ -84,7 +84,10 @@ jobs:
     name: Build RPM (${{ matrix.arch }})
     needs: [version-check, test]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Healthy builds take ~4 min; a contended runner or a throttled GHCR pull
+    # (multi-GB image, no layer cache on ephemeral runners) stretched one to
+    # 65+ min and a 90 cap cancelled it. 150 only guards true hangs.
+    timeout-minutes: 150
     strategy:
       # Report every arch, don't cancel siblings after the first failure
       fail-fast: false
@@ -96,6 +99,32 @@ jobs:
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           submodules: recursive
+
+      # Cache the multi-GB SDK image by digest (see build.yml for the why):
+      # ephemeral runners + throttled anonymous GHCR pulls made build times a
+      # 3-vs-65-minute lottery.
+      - name: Install skopeo
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+
+      - name: Resolve SDK image digest
+        id: sdkimg
+        env:
+          SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
+        run: |
+          echo "digest=$(skopeo inspect --format '{{.Digest}}' "docker://$SDK_IMAGE")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SDK image
+        id: sdkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sfdk-sdk-oci
+          key: sfdk-sdk-5.1.0.11-${{ matrix.arch }}-${{ steps.sdkimg.outputs.digest }}
+
+      - name: Load SDK image from cache
+        if: steps.sdkcache.outputs.cache-hit == 'true'
+        env:
+          SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
+        run: skopeo copy "oci:$HOME/.cache/sfdk-sdk-oci:$SDK_IMAGE" "docker-daemon:$SDK_IMAGE"
 
       # Same invocation as R1tschY/sailfish-build-rpm@v1 (single `mb2 build`,
       # auto-prepare), but logged to a file: job logs need auth to download,
@@ -118,6 +147,12 @@ jobs:
         run: |
           grep -E '^error|^make.*Error| RPM build errors|error: ' mb2.log | tail -15 | sed 's/%/%25/g; s/^/::error::/' || true
           tail -25 mb2.log | sed 's/%/%25/g; s/^/::error::[tail] /' || true
+
+      - name: Save SDK image to cache
+        if: steps.sdkcache.outputs.cache-hit != 'true' && success()
+        env:
+          SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
+        run: skopeo copy "docker-daemon:$SDK_IMAGE" "oci:$HOME/.cache/sfdk-sdk-oci:$SDK_IMAGE"
 
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v7
