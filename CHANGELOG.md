@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Translation support: all user-facing strings go through `qsTr`, linguist
+  scaffolding (`.pro` + `translations/`) and a compiled German catalogue.
+
+### Fixed
+
+- Hardcoded white labels and scattered opacity magic numbers replaced with
+  `Theme` colors and per-page dim-level constants.
+- Permission revocation now uses a remorse confirmation instead of an
+  immediate delete.
+
+### Changed
+
+- Release build profile is size-optimised (`opt-level = "s"`, thin LTO,
+  single codegen unit).
+
 ## 0.2.0 (2026-12-22)
 
 ### Added

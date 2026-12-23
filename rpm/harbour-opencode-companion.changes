@@ -1,5 +1,11 @@
 # harbour-opencode-companion changelog
 
+* Wed Dec 23 2026 gobuki <github.com@gobuki.org> 0.2.1-1
+- Translation support (Qt linguist pipeline) with a full German catalogue.
+- Consistent theme colors and dim levels across all pages.
+- Revoke saved permissions with a remorse confirmation.
+- Smaller app binary through a size-optimised release profile.
+
 * Tue Dec 22 2026 gobuki <github.com@gobuki.org> 0.2.0-1
 - QR code pairing and camera-based connection setup.
 - Session statistics with an activity heatmap, cost/token details, and tool reliability charts.

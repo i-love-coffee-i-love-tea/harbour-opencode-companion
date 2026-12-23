@@ -78,6 +78,15 @@ Host-side tests for the protocol crate (no Qt needed):
 cargo test -p opencode-client
 ```
 
+## Translations
+
+All UI text is extracted with `lupdate` from
+`harbour-opencode-companion.pro` into `translations/*.ts`; the compiled
+`.qm` catalogues are committed and installed with the RPM (German ships
+in 0.2.1). Regenerate after UI string changes — the exact commands and
+the runtime-loader rationale are in
+[DEVELOPMENT.md](DEVELOPMENT.md#i18n).
+
 Dependency versions are pinned to what compiles with the SDK's rustc 1.75 —
 do not bump without re-checking MSRV (the build runs `cargo build --locked`).
 

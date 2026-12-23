@@ -29,6 +29,28 @@
   </description>
   <launchable type="desktop-id">harbour-opencode-companion.desktop</launchable>
   <url type="homepage">https://github.com/i-love-coffee-i-love-tea/harbour-opencode-companion</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/i-love-coffee-i-love-tea/harbour-opencode-companion/main/docs/screenshots/chat-page.png</image>
+      <caption>Chat with the agent: streamed text, collapsed tool activity, permission prompts</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/i-love-coffee-i-love-tea/harbour-opencode-companion/main/docs/screenshots/sessions-list.png</image>
+      <caption>Live session list with per-session agent status</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/i-love-coffee-i-love-tea/harbour-opencode-companion/main/docs/screenshots/pairing-page.png</image>
+      <caption>QR code pairing with an opencode server</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/i-love-coffee-i-love-tea/harbour-opencode-companion/main/docs/screenshots/stats-activity-cost.png</image>
+      <caption>Activity heatmap and cost/token statistics</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/i-love-coffee-i-love-tea/harbour-opencode-companion/main/docs/screenshots/stats-models-reliability.png</image>
+      <caption>Per-model usage and tool reliability charts</caption>
+    </screenshot>
+  </screenshots>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <developer id="org.gobuki">
@@ -36,6 +58,17 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" date="2026-12-23">
+      <description>
+        <p>Translation support with a full German catalogue, and UI polish.</p>
+        <ul>
+          <li>All app text is now translatable; German UI included.</li>
+          <li>Consistent theme colors and dim levels across all pages.</li>
+          <li>Revoke saved permissions with a remorse confirmation.</li>
+          <li>Smaller app binary through a size-optimised release profile.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-22">
       <description>
         <p>QR pairing, usage statistics, and Secret Store password storage.</p>
