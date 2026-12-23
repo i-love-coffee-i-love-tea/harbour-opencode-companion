@@ -136,10 +136,10 @@ Page {
                || (t.status === "pending" && page.feed.busy)
     }
 
-    /// Append a finished run of tool/reasoning parts to the row list:
-    /// a lone part renders as its own row (unchanged behaviour), a run of
-    /// two or more compacts into ONE summary row (CLI-style), whose member
-    /// rows appear only while the group is expanded.
+    /// Emit one finished run of tool/reasoning parts as render rows: a lone
+    /// part renders as its own row (unchanged behaviour), two or more
+    /// compact into ONE summary row (the CLI's "N commands" group), whose
+    /// member rows appear only while the group is expanded.
     ///
     /// The summary row carries PRECOMPUTED SCALARS — `rowText` is the
     /// "N commands · M thoughts" label, `rowRunning`/`rowFailed` drive the
@@ -160,24 +160,30 @@ Page {
     // all ("ReferenceError: rowParts is not defined", observed on-device
     // — unguarded bindings in hidden sibling blocks still evaluate).
     // Empty slots use {} / false instead, which resolve fine.
-    function pushRun(rows, message, run) {
-        if (run.length === 0) return
-        if (run.length === 1) {
-            rows.push(run[0])
+    function emitRun(rows, message, parts, ids) {
+        if (ids.length === 0) return
+        var mk = function (i) {
+            var p = parts[i]
+            return { rowType: p.kind, rowIdx: i, rowPart: p,
+                     rowText: "", rowStart: -1,
+                     rowRunning: false, rowFailed: false }
+        }
+        if (ids.length === 1) {
+            rows.push(mk(ids[0]))
             return
         }
-        var start = run[0].rowIdx
+        var start = ids[0]
         var cmds = 0
         var thoughts = 0
         var failed = false
         var runningName = ""
-        for (var i = 0; i < run.length; i++) {
-            var r = run[i]
-            if (r.rowType === "tool") {
+        for (var i = 0; i < ids.length; i++) {
+            var p = parts[ids[i]]
+            if (p.kind === "tool") {
                 cmds++
-                if (runningName.length === 0 && toolRunning(r.rowPart))
-                    runningName = (r.rowPart && r.rowPart.name) || "command"
-                if (r.rowPart && r.rowPart.status === "failed") failed = true
+                if (runningName.length === 0 && toolRunning(p))
+                    runningName = p.name || "command"
+                if (p.status === "failed") failed = true
             } else {
                 thoughts++
             }
@@ -190,60 +196,86 @@ Page {
                     rowText: text, rowStart: start,
                     rowRunning: runningName.length > 0, rowFailed: failed })
         if (page.groupExpanded[message.id + ":" + start] === true) {
-            for (var j = 0; j < run.length; j++) rows.push(run[j])
+            for (var j = 0; j < ids.length; j++) rows.push(mk(ids[j]))
         }
     }
 
-    /// Flat render rows for one message: text parts standalone, consecutive
-    /// tool/reasoning parts grouped. Pure function — its result is pushed
-    /// into the delegate's row ListModel by `syncRows`, which diffs it
-    /// against the previous rows so streaming text updates become in-place
-    /// `set()` calls instead of destroying every delegate.
+    /// Flat render rows for one message. Consecutive tool/reasoning parts
+    /// form one activity run — and the run STAYS OPEN across text parts:
+    /// models emit short bridging sentences between tool calls, and those
+    /// must not fragment the group (the CLI shows one "N commands" block
+    /// per execution, prose next to it). A run ends only at a notice part
+    /// (agent/model switch) or the message end; its summary sits at the
+    /// first member's position, the interleaved texts keep their own
+    /// document order. Pure function — its result is pushed into the
+    /// delegate's row ListModel by `syncRows`, which diffs it against the
+    /// previous rows so streaming text updates become in-place `set()`
+    /// calls instead of destroying every delegate.
     function partRows(message) {
-        var rows = []
-        var run = []
         var parts = message.parts || []
+        // Pass 1: assign every tool/reasoning part to a run. Only notices
+        // close the current run; text (real or empty) never does.
+        var runOf = []
+        var runs = []
+        var cur = null
         for (var i = 0; i < parts.length; i++) {
             var p = parts[i]
             if (p.kind === "tool" || p.kind === "reasoning") {
-                run.push({ rowType: p.kind, rowIdx: i, rowPart: p,
-                           rowText: "", rowStart: -1,
-                           rowRunning: false, rowFailed: false })
-            } else if (p.kind === "notice") {
-                // System marker (agent/model switch, injected input): verbatim
-                // plain text — no markdown, no code/table splitting.
-                pushRun(rows, message, run)
-                run = []
-                rows.push({ rowType: "notice", rowIdx: i, rowPart: {},
-                            rowText: p.text || "", rowStart: -1,
-                            rowRunning: false, rowFailed: false })
-            } else {
-                // A text part with nothing to show (empty/whitespace-only —
-                // a step that streamed no real answer) renders nothing and
-                // must NOT break the activity group.
-                var raw = p.text !== undefined ? p.text : (p.raw || "")
-                if (p.kind === "text" && raw.trim().length === 0) continue
-                pushRun(rows, message, run)
-                run = []
-                // Text-ish parts split into prose/code segments; code
-                // segments render as horizontally scrollable rows.
-                var segs = MD.mdSegments(raw)
-                for (var s = 0; s < segs.length; s++) {
-                    rows.push({ rowType: segs[s].type, rowIdx: i, rowPart: {},
-                                rowText: segs[s].text, rowStart: -1,
-                                rowRunning: false, rowFailed: false })
+                if (cur === null) {
+                    cur = { start: i, ids: [] }
+                    runs.push(cur)
                 }
+                cur.ids.push(i)
+                runOf[i] = runs.length - 1
+            } else if (p.kind === "notice") {
+                cur = null
+                runOf[i] = -1
+            } else {
+                var raw0 = p.text !== undefined ? p.text : (p.raw || "")
+                // Empty/whitespace text parts (a step that streamed no
+                // real answer) render nothing at all.
+                runOf[i] = (p.kind === "text" && raw0.trim().length === 0) ? -2 : -1
             }
         }
-        pushRun(rows, message, run)
+        // Pass 2: document order. The summary opens a run at its first
+        // member; texts inside the run's span render where they belong.
+        var rows = []
+        for (var j = 0; j < parts.length; j++) {
+            var q = parts[j]
+            var rid = runOf[j]
+            if (rid >= 0) {
+                if (runs[rid].ids[0] === j) emitRun(rows, message, parts, runs[rid].ids)
+                continue
+            }
+            if (rid === -2) continue
+            if (q.kind === "notice") {
+                // System marker (agent/model switch, injected input): verbatim
+                // plain text — no markdown, no code/table splitting.
+                rows.push({ rowType: "notice", rowIdx: j, rowPart: {},
+                            rowText: q.text || "", rowStart: -1,
+                            rowRunning: false, rowFailed: false })
+                continue
+            }
+            // Text-ish parts split into prose/code segments; code
+            // segments render as horizontally scrollable rows.
+            var raw = q.text !== undefined ? q.text : (q.raw || "")
+            var segs = MD.mdSegments(raw)
+            for (var s = 0; s < segs.length; s++) {
+                rows.push({ rowType: segs[s].type, rowIdx: j, rowPart: {},
+                            rowText: segs[s].text, rowStart: -1,
+                            rowRunning: false, rowFailed: false })
+            }
+        }
         return rows
     }
 
-    /// Structural key of a row: its type + the part index it belongs to.
+    /// Structural key of a row: its type + the part index it belongs to
+    /// (summaries key on their run start, since `rowIdx` is -1 for all).
     /// Two row lists with the same key sequence differ only in CONTENT
     /// (streamed text) — those updates go through `set()` and never
     /// recreate a delegate.
     function rowKey(r) {
+        if (r.rowType === "summary") return "summary:" + r.rowStart
         return r.rowType + ":" + (r.rowIdx === undefined ? -1 : r.rowIdx)
     }
 

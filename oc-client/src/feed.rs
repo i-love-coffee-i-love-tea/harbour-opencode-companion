@@ -392,6 +392,21 @@ impl FeedState {
             if parts.is_empty() {
                 continue;
             }
+            // The v2 history gives every LLM step its own assistant message
+            // (exactly like the live stream). Fold consecutive assistant
+            // messages into ONE message per execution — same fold the live
+            // stream does (turn_mid) — so a refetch keeps the chat's
+            // activity group intact instead of shattering it into per-step
+            // rows. User turns and system notices break the fold, mirroring
+            // the grouping rules in the feed.
+            if role == Role::Assistant {
+                if let Some(prev) = self.feed.messages.last_mut() {
+                    if prev.role == Role::Assistant {
+                        prev.parts.extend(parts);
+                        continue;
+                    }
+                }
+            }
             let view = MessageView {
                 id: m.id.clone(),
                 role,
@@ -1265,6 +1280,55 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(a.parts[3], PartView::Unknown { .. }));
+    }
+
+    #[test]
+    fn history_folds_consecutive_assistant_steps_into_one_message() {
+        // The v2 history gives one message per LLM step. Consecutive
+        // assistant messages must fold into ONE execution message (mirrors
+        // the live turn fold) so the activity group survives a refetch;
+        // user turns and system notices end the fold.
+        let mut st = FeedState::new();
+        let messages: Vec<Message> = vec![
+            serde_json::from_value(json!({
+                "id": "msg_u", "type": "user", "time": {"created": 1}, "text": "go"
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "msg_a1", "type": "assistant", "time": {"created": 2},
+                "content": [
+                    {"type": "reasoning", "text": "think"},
+                    {"type": "tool", "id": "c1", "name": "bash", "state": {"status": "completed", "input": {"command": "ls"}}}
+                ]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "msg_a2", "type": "assistant", "time": {"created": 3},
+                "content": [
+                    {"type": "text", "text": "bridging sentence"},
+                    {"type": "tool", "id": "c2", "name": "read", "state": {"status": "completed", "input": {"filePath": "/a"}}}
+                ]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "msg_syn", "type": "synthetic", "time": {"created": 4}, "text": "injected input"
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "msg_a3", "type": "assistant", "time": {"created": 5},
+                "content": [{"type": "text", "text": "final answer"}]
+            }))
+            .unwrap(),
+        ];
+        st.load_history(&messages);
+        assert_eq!(st.feed.messages.len(), 4);
+        let run = &st.feed.messages[1];
+        assert_eq!(run.role, Role::Assistant);
+        // keeps the FIRST step's id — the key the expanded-group state uses
+        assert_eq!(run.id, "msg_a1");
+        assert_eq!(run.parts.len(), 4);
+        assert_eq!(st.feed.messages[2].role, Role::System);
+        assert_eq!(st.feed.messages[3].parts.len(), 1);
     }
 
     #[test]
