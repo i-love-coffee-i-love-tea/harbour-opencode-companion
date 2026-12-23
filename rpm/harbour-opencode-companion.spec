@@ -1,13 +1,21 @@
 Name:       harbour-opencode-companion
 Summary:    OpenCode companion for Sailfish OS
 Version:    0.2.0
-Release:    17
+Release:    18
 Group:      Applications
 License:    MIT
 URL:        https://github.com/i-love-coffee-i-love-tea/harbour-opencode-companion
 Source0:    %{name}-%{version}.tar.bz2
+Source1:    %{name}.profile
+Source2:    %{name}.appdata.xml
+Source3:    icons/86x86/%{name}.png
+Source4:    icons/108x108/%{name}.png
+Source5:    icons/128x128/%{name}.png
+Source6:    icons/172x172/%{name}.png
 Requires:   sailfishsilica-qt5
 Requires:   libsailfishsecrets
+# QR pairing page: import QtMultimedia 5.0 / Camera{} (PairingPage.qml)
+Requires:   qt5-qtdeclarative-import-multimedia
 
 # Renamed package: replacing the old harbour-opencode install removes it.
 Obsoletes:  harbour-opencode <= 0.1.0-1
@@ -16,6 +24,8 @@ BuildRequires:  pkgconfig(sailfishsecrets)
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Quick)
+# build.rs links -lQt5DBus (Secret Store calls)
+BuildRequires:  pkgconfig(Qt5DBus)
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  rust-std-static
@@ -84,7 +94,7 @@ Exec=%{name}
 Name=OpenCode Companion
 
 [X-Sailjail]
-Permissions=Internet;Camera;Microphone;Secrets
+Permissions=Internet;Camera;Secrets
 OrganizationName=org.gobuki
 ApplicationName=harbour-opencode-companion
 EOF
