@@ -4,3 +4,5 @@
 /RPMS
 .sfdk/
 *.rpm
+.idea/
+*.kate-swp

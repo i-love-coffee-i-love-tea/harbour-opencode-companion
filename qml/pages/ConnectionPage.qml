@@ -84,6 +84,13 @@ Page {
                 }
             }
 
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Scan QR code"
+                enabled: page.connection !== "connecting"
+                onClicked: pageStack.push(Qt.resolvedUrl("PairingPage.qml"))
+            }
+
             Label {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin

@@ -1,16 +1,18 @@
 Name:       harbour-opencode-companion
 Summary:    OpenCode companion for Sailfish OS
-Version:    0.1.0
-Release:    3
+Version:    0.2.0
+Release:    5
 Group:      Applications
 License:    MIT
 URL:        https://github.com/gobuki/harbour-opencode-companion
 Source0:    %{name}-%{version}.tar.bz2
 Requires:   sailfishsilica-qt5
+Requires:   libsailfishsecrets
 
 # Renamed package: replacing the old harbour-opencode install removes it.
 Obsoletes:  harbour-opencode <= 0.1.0-1
 BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
+BuildRequires:  pkgconfig(sailfishsecrets)
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Quick)
@@ -82,7 +84,7 @@ Exec=%{name}
 Name=OpenCode Companion
 
 [X-Sailjail]
-Permissions=Internet
+Permissions=Internet;Camera;Microphone;Secrets
 OrganizationName=org.gobuki
 ApplicationName=harbour-opencode-companion
 EOF

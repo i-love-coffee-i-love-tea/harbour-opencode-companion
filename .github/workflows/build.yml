@@ -20,7 +20,7 @@ jobs:
 
       - name: Check version consistency
         run: |
-          CARGO_VERSION=$(grep '^version' harbour-opencode-companion/Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+          CARGO_VERSION=$(sed -n '/^\[workspace.package\]$/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           SPEC_VERSION=$(grep '^Version:' rpm/harbour-opencode-companion.spec | awk '{print $2}')
           APPDATA_VERSION=$(grep -oP '<release\s+version="\K[^"]+' rpm/harbour-opencode-companion.appdata.xml | head -1)
           echo "App version: $CARGO_VERSION"

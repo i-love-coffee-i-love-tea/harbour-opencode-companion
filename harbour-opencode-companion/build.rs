@@ -36,5 +36,12 @@ fn main() {
     }
 
     cfg.flag("-Wno-deprecated-copy");
+    // Sailfish Secrets headers and libraries are provided by the Sailfish SDK.
+    cfg.include("/usr/include/Sailfish");
+    // rust-cpp's static library is linked after these libraries. Keep the
+    // Secrets library even when --as-needed would otherwise discard it.
+    println!("cargo:rustc-link-arg=-Wl,--no-as-needed");
+    println!("cargo:rustc-link-arg=-lsailfishsecrets");
+    println!("cargo:rustc-link-arg=-lQt5DBus");
     cfg.build("src/main.rs");
 }

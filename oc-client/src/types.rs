@@ -6,7 +6,7 @@
 //! and unknown fields never fail a parse (`deny_unknown_fields` is used
 //! nowhere) so a server upgrade cannot brick the client.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// `GET /api/info` — server identity and reachability.
 #[derive(Debug, Clone, Deserialize)]
@@ -20,7 +20,7 @@ pub struct ServerInfo {
 }
 
 /// Model reference attached to sessions and assistant messages.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ModelRef {
     pub id: String,
     #[serde(rename = "providerID", default)]

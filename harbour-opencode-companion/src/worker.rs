@@ -147,58 +147,134 @@ async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
     }
 }
 
+async fn redeem_pairing_url(url: &str) -> Result<(String, String), String> {
+    let (base, code) = crate::qr::pairing_parts(url)?;
+    let client = oc_client::Client::new(base.clone(), None);
+    let token = client.redeem_pairing_code(&code).await?;
+    Ok((base, token))
+}
+
 impl State {
+    async fn connect_client(
+        &mut self,
+        url: String,
+        username: String,
+        password: String,
+        shared: &Arc<Mutex<Shared>>,
+        tx: &mpsc::UnboundedSender<WorkerMsg>,
+    ) {
+        let password = if password.is_empty() {
+            match crate::load_secret() {
+                Ok(password) => password,
+                Err(e) => {
+                    set(shared, |s| {
+                        s.connection = "error".into();
+                        s.detail = format!("Could not load OpenCode password: {e}");
+                    });
+                    return;
+                }
+            }
+        } else {
+            password
+        };
+        set(shared, |s| {
+            s.connection = "connecting".into();
+            s.detail = String::new();
+        });
+        let client = oc_client::Client::new(url.clone(), Some((username.clone(), password.clone())));
+        match client.info().await {
+            Ok(info) => {
+                log::info!("connected to opencode {} on {}", info.version, info.hostname.as_deref().unwrap_or("?"));
+                if let Err(e) = crate::delete_secret() {
+                    log::debug!("Secret Store delete before replace: {e}");
+                }
+                let secret_saved = match crate::store_secret(&password) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("could not store OpenCode password in Secret Store: {e}");
+                        false
+                    }
+                };
+                if secret_saved {
+                    log::info!("OpenCode password stored in Sailfish Secret Store");
+                }
+                let settings = Settings {
+                    server_url: url,
+                    username,
+                    password: if secret_saved { String::new() } else { password },
+                };
+                if let Err(e) = settings.save() {
+                    log::warn!("settings not saved: {e}");
+                }
+                self.detail = match (info.version.is_empty(), &info.hostname) {
+                    (false, Some(h)) => format!("opencode {} · {}", info.version, h),
+                    (false, None) => format!("opencode {}", info.version),
+                    _ => "connected".into(),
+                };
+                self.client = Some(client.clone());
+                self.feed = FeedState::new();
+                self.current = None;
+                set(shared, |s| {
+                    s.connection = "connected".into();
+                    s.detail = self.detail.clone();
+                    s.current.clear();
+                    s.current_title.clear();
+                    s.feed_json = String::new();
+                    s.feed_version += 1;
+                });
+                self.refresh_sessions(shared).await;
+                self.start_sse(client, tx.clone());
+            }
+            Err(e) => {
+                log::warn!("connect to {url} failed: {e}");
+                set(shared, |s| {
+                    s.connection = "error".into();
+                    s.detail = e;
+                });
+            }
+        }
+    }
+
+    async fn redeem_pairing(
+        &mut self,
+        url: String,
+        shared: &Arc<Mutex<Shared>>,
+        tx: &mpsc::UnboundedSender<WorkerMsg>,
+    ) {
+        set(shared, |s| {
+            s.pairing_json = serde_json::json!({"status":"redeeming"}).to_string();
+            s.pairing_version += 1;
+        });
+        match redeem_pairing_url(&url).await {
+            Ok((base, token)) => {
+                self.connect_client(base, "opencode".to_string(), token, shared, tx).await;
+                let connected = shared
+                    .lock()
+                    .map(|s| s.connection == "connected")
+                    .unwrap_or(false);
+                set(shared, |s| {
+                    s.pairing_json = if connected {
+                        serde_json::json!({"status":"connected"}).to_string()
+                    } else {
+                        serde_json::json!({"error":"connection failed"}).to_string()
+                    };
+                    s.pairing_version += 1;
+                });
+            }
+            Err(e) => {
+                log::warn!("pairing failed: {e}");
+                set(shared, |s| {
+                    s.pairing_json = serde_json::json!({"error": e}).to_string();
+                    s.pairing_version += 1;
+                });
+            }
+        }
+    }
+
     async fn handle_cmd(&mut self, cmd: Cmd, shared: &Arc<Mutex<Shared>>, tx: &mpsc::UnboundedSender<WorkerMsg>) {
         match cmd {
             Cmd::Connect { url, username, password } => {
-                set(shared, |s| {
-                    s.connection = "connecting".into();
-                    s.detail = String::new();
-                });
-                let client = oc_client::Client::new(url.clone(), Some((username.clone(), password.clone())));
-                match client.info().await {
-                    Ok(info) => {
-                        log::info!("connected to opencode {} on {}", info.version, info.hostname.as_deref().unwrap_or("?"));
-                        // Remember the connection for the next start. The
-                        // password is stored in the settings file (0600) and
-                        // never logged.
-                        let settings = Settings {
-                            server_url: url,
-                            username,
-                            password,
-                        };
-                        if let Err(e) = settings.save() {
-                            log::warn!("settings not saved: {e}");
-                        }
-                        self.detail = match (info.version.is_empty(), &info.hostname) {
-                            (false, Some(h)) => format!("opencode {} · {}", info.version, h),
-                            (false, None) => format!("opencode {}", info.version),
-                            _ => "connected".into(),
-                        };
-                        self.client = Some(client.clone());
-                        self.feed = FeedState::new();
-                        self.current = None;
-                        set(shared, |s| {
-                            s.connection = "connected".into();
-                            s.detail = self.detail.clone();
-                            s.current.clear();
-                            s.current_title.clear();
-                            s.feed_json = String::new();
-                            s.feed_version += 1;
-                        });
-                        self.refresh_sessions(shared).await;
-                        self.start_sse(client, tx.clone());
-                    }
-                    Err(e) => {
-                        // `e` never contains the password (Basic auth lives in
-                        // a header reqwest does not render into errors).
-                        log::warn!("connect to {url} failed: {e}");
-                        set(shared, |s| {
-                            s.connection = "error".into();
-                            s.detail = e;
-                        });
-                    }
-                }
+                self.connect_client(url, username, password, shared, tx).await;
             }
             Cmd::Disconnect => {
                 if let Some(stop) = self.sse_stop.take() {
@@ -224,6 +300,58 @@ impl State {
                     s.feed_json = String::new();
                     s.feed_version += 1;
                 });
+            }
+            Cmd::RedeemPairing { url } => {
+                self.redeem_pairing(url, shared, tx).await;
+            }
+            Cmd::FetchStats => {
+                let Some(client) = self.client.clone() else {
+                    set(shared, |s| {
+                        s.stats_json = serde_json::json!({"error":"not connected"}).to_string();
+                        s.stats_version += 1;
+                    });
+                    return;
+                };
+                match client.stats().await {
+                    Ok(stats) => {
+                        let value = serde_json::json!(stats);
+                        set(shared, |s| {
+                            s.stats_json = serde_json::json!({"data": value}).to_string();
+                            s.stats_version += 1;
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("stats fetch failed: {e}");
+                        set(shared, |s| {
+                            s.stats_json = serde_json::json!({"error": e}).to_string();
+                            s.stats_version += 1;
+                        });
+                    }
+                }
+            }
+            Cmd::DecodeQr { path } => {
+                set(shared, |s| {
+                    s.pairing_json = serde_json::json!({"status":"decoding"}).to_string();
+                    s.pairing_version += 1;
+                });
+                let decoded = tokio::task::spawn_blocking(move || crate::qr::decode(&path)).await;
+                match decoded {
+                    Ok(Ok(url)) => {
+                        self.redeem_pairing(url, shared, tx).await;
+                    }
+                    Ok(Err(e)) => {
+                        set(shared, |s| {
+                            s.pairing_json = serde_json::json!({"error": e}).to_string();
+                            s.pairing_version += 1;
+                        });
+                    }
+                    Err(e) => {
+                        set(shared, |s| {
+                            s.pairing_json = serde_json::json!({"error": format!("QR decoder failed: {e}")}).to_string();
+                            s.pairing_version += 1;
+                        });
+                    }
+                }
             }
             Cmd::RefreshSessions => {
                 self.refresh_sessions(shared).await;

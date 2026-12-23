@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 // exported macros (qt_base_class!, qt_method!, …) and helpers (MO, …),
 // which must be in scope at the use site.
 use qmetaobject::*;
+use oc_client::nested_payload;
 
 /// One request from the QML thread to the worker.
 #[derive(Debug, Clone)]
@@ -26,6 +27,13 @@ pub enum Cmd {
         password: String,
     },
     Disconnect,
+    RedeemPairing {
+        url: String,
+    },
+    FetchStats,
+    DecodeQr {
+        path: String,
+    },
     RefreshSessions,
     OpenSession {
         id: String,
@@ -143,6 +151,12 @@ pub struct Shared {
     pub diff_json: String,
     pub diff_session: String,
     pub diff_version: u64,
+    /// Pairing progress/error JSON and its change counter.
+    pub pairing_json: String,
+    pub pairing_version: u64,
+    /// Statistics response or error JSON and its change counter.
+    pub stats_json: String,
+    pub stats_version: u64,
     /// Bumped whenever a session is opened or closed (the worker's
     /// `open_session_into` / `close_current`); QML watches it to navigate.
     pub open_version: u64,
@@ -310,6 +324,8 @@ pub struct AppBridge {
             "shellOutputVersion": guard.shell_output_version,
             "savedPermissionsVersion": guard.saved_permissions_version,
             "diffVersion": guard.diff_version,
+            "pairingVersion": guard.pairing_version,
+            "statsVersion": guard.stats_version,
             "openVersion": guard.open_version,
         });
         QString::from(json.to_string().as_str())
@@ -358,12 +374,11 @@ pub struct AppBridge {
     saved_permissions_json: qt_method!(fn saved_permissions_json(&self) -> QString {
         match self.shared.lock() {
             Ok(g) => QString::from(
-                serde_json::json!({ "project": g.saved_permissions_project.as_str(),
-                                    "data": g.saved_permissions_json.as_str() })
+                nested_payload("project", &g.saved_permissions_project, &g.saved_permissions_json)
                     .to_string()
                     .as_str(),
             ),
-            Err(_) => QString::from("{\"project\":\"\",\"data\":\"[]\"}"),
+            Err(_) => QString::from("{\"project\":\"\",\"data\":[]}"),
         }
     }),
 
@@ -372,12 +387,40 @@ pub struct AppBridge {
     diff_json: qt_method!(fn diff_json(&self) -> QString {
         match self.shared.lock() {
             Ok(g) => QString::from(
-                serde_json::json!({ "session": g.diff_session.as_str(),
-                                    "data": g.diff_json.as_str() })
+                nested_payload("session", &g.diff_session, &g.diff_json)
                     .to_string()
                     .as_str(),
             ),
-            Err(_) => QString::from("{\"session\":\"\",\"data\":\"[]\"}"),
+            Err(_) => QString::from("{\"session\":\"\",\"data\":[]}"),
+        }
+    }),
+
+    /// Redeem a scanned `/auth/connect/<code>` pairing URL.
+    redeem_pairing: qt_method!(fn redeem_pairing(&self, url: QString) {
+        self.push(Cmd::RedeemPairing { url: url.to_string() });
+    }),
+
+    /// Fetch aggregate session statistics.
+    fetch_stats: qt_method!(fn fetch_stats(&self) {
+        self.push(Cmd::FetchStats);
+    }),
+
+    /// Decode a QR image captured by the camera.
+    decode_qr: qt_method!(fn decode_qr(&self, path: QString) {
+        self.push(Cmd::DecodeQr { path: path.to_string() });
+    }),
+
+    pairing_json: qt_method!(fn pairing_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.pairing_json.as_str()),
+            Err(_) => QString::from("{\"error\":\"bridge unavailable\"}"),
+        }
+    }),
+
+    stats_json: qt_method!(fn stats_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.stats_json.as_str()),
+            Err(_) => QString::from("{\"error\":\"bridge unavailable\"}"),
         }
     }),
 

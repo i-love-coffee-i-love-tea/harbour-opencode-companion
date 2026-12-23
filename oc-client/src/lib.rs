@@ -7,11 +7,14 @@
 
 pub mod client;
 pub mod feed;
+pub mod json;
 pub mod settings;
 pub mod sse;
+pub mod stats;
 pub mod types;
 
 pub use client::Client;
 pub use feed::{Feed, FeedState};
+pub use json::nested_payload;
 pub use settings::Settings;
 pub use types::{EventEnvelope, Message, ServerInfo, Session};

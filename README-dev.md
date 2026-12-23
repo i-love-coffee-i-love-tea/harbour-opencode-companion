@@ -12,27 +12,35 @@ Cargo workspace
 │   ├── sse.rs          incremental SSE framing parser
 │   ├── feed.rs         event → view state machine (the chat feed)
 │   ├── client.rs       HTTP + SSE client (reqwest, Basic auth)
-│   └── settings.rs     ~/.config/harbour-opencode-companion/settings.json, mode 0600
+│   ├── json.rs         nested JSON payload construction and tests
+│   ├── stats.rs        typed session statistics views
+│   └── settings.rs     Sailjail-qualified connection settings with legacy migration
 ├── harbour-opencode-companion/   the Sailfish binary
 │   ├── bridge.rs       QObject exposed to QML as the `bridge` context property
 │   ├── worker.rs       tokio worker thread: SSE loop, commands, feed state
+│   ├── qr.rs           camera image QR decoding and pairing URL parsing
 │   └── main.rs         sailors/QmlApp bootstrap
 ├── qml/                Silica QML UI (Qt 5.6-safe constructs only)
 ├── vendor/             MIT-licensed vendored libraries (see below)
 └── rpm/                spec, sailjail profile, icons
 ```
 
-Threading: all IO lives on one worker thread (single-threaded tokio
-runtime). QML never touches the network; it polls `bridge.status_json()` on
-a timer and pulls JSON payloads when a version counter changed. Qt signals
-are never emitted from foreign threads.
+Threading: network and worker IO lives on one worker thread (single-threaded
+tokio runtime). Settings bootstrap reads the config file on the main thread,
+and QR image decoding uses `spawn_blocking`. QML never touches the network; it
+polls `bridge.status_json()` on a timer and pulls JSON payloads when a version
+counter changed. Qt signals are never emitted from foreign threads.
 
-The Sailjail sandbox stays **enabled** with `Permissions=Internet` only.
+The Sailjail sandbox stays **enabled** with `Permissions=Internet;Camera;Microphone;Secrets`.
 
 ## Security notes
 
-- The server password is stored in `~/.config/harbour-opencode-companion/settings.json`
-  with mode `0600` (directory `0700`) and is never logged or hardcoded.
+- The server password is stored in Sailfish Secret Store as a standalone
+  device-lock secret. Settings use the Sailjail-qualified
+  `org.gobuki/harbour-opencode-companion` directory; the legacy unqualified
+  directory is read as a migration fallback. A `0600` password fallback is
+  used when Secret Store cannot save the password. The password is never
+  logged or hardcoded.
 - The connection is plain HTTP on the LAN — the opencode server does not
   serve TLS itself. Do not expose it beyond your LAN.
 - Settings survive reboots; the **port may change** when `opencode serve`
@@ -74,10 +82,33 @@ cargo test -p oc-client
 Dependency versions are pinned to what compiles with the SDK's rustc 1.75 —
 do not bump without re-checking MSRV (the build runs `cargo build --locked`).
 
+## Local release
+
+The release hooks follow the Notesplus pipeline: validate the changelog, stamp
+the workspace/RPM/AppStream versions, run the host tests, and generate the RPM
+changelog. They do not perform a GitHub login or push.
+
+```sh
+# Validate without changing files.
+./scripts/release.sh --dry-run X.Y.Z
+
+# Prepare 0.2.0 locally: metadata, tests, and changelogs, but no commit or tag.
+./scripts/release.sh --no-tag 0.2.0
+
+# Build the resulting RPM through the Sailfish SDK.
+./build-sailfish.sh
+```
+
+For a full local release, commit the feature work first and run
+`./scripts/release.sh X.Y.Z`. A tagged release requires a clean working tree;
+the script creates a local release commit and `vX.Y.Z` tag, then leaves a new
+`Unreleased` changelog section for the next development commit. No push is
+performed automatically.
+
 ## Deploy
 
 ```sh
-./deploy-sailfish.sh [rpms/harbour-opencode-companion-0.1.0-3.aarch64.rpm] [phone-wifi]
+./deploy-sailfish.sh [rpms/harbour-opencode-companion-0.2.0-1.aarch64.rpm] [phone-wifi]
 ```
 
 Copies the RPM to the phone's Downloads and triggers the on-device install
@@ -88,6 +119,9 @@ prompt over D-Bus. No root password is handled by any script.
 Verified live against opencode server 2.4.4:
 
 - `GET /api/info` — identity/health (also the connection test)
+- `POST /api/pair` — create a short-lived, single-use pairing code
+- `GET /auth/connect/{code}` — redeem a pairing code with `Accept: application/json`; returns `{token}`
+- `GET /api/experimental/session/stats` — aggregate session, token, tool, and model statistics
 - `GET /api/session` — session list, `{data: [...]}` envelope
 - `POST /api/session` — create a session at a directory (`{"location": {"directory": …}}`)
 - `PATCH /api/session/{id}` — rename (`{"title": …}`)

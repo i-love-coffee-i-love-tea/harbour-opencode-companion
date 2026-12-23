@@ -42,6 +42,15 @@ It prints the server address and a password, for example
 in `~/.config/opencode/service.json` on the computer. Leave the server running
 while you use the phone.
 
+If the CLI started the shared background service implicitly, retrieve the
+current password with:
+
+```sh
+opencode service get password
+```
+
+The server address is available with `opencode service status`.
+
 ### 2. Connect the app on your phone
 
 1. Open the app — it starts on the **Connection** page.
@@ -51,10 +60,17 @@ while you use the phone.
 4. **Password**: the password from the server startup output.
 5. Tap **Connect**.
 
-The address and password are saved on the phone (mode `0600`), so you only do
-this once — unless the server address changes.
+The server address is saved on the phone (mode `0600`), and the password is
+stored in Sailfish Secret Store, so you only do this once — unless the server
+address or password changes.
 
-### 3. Use the phone as a remote control
+### 3. Pair with a QR code (optional)
+
+Instead of entering the address and password manually, run `opencode pair` on
+your computer. On the phone, open **Connection → Scan QR code**, capture the
+printed QR code, and the app will redeem the pairing code and connect.
+
+### 4. Use the phone as a remote control
 
 - The **session list** shows every session the server knows, with a live
   `⠋ agent working` spinner while an agent is active. Long-press a session to
@@ -65,6 +81,8 @@ this once — unless the server address changes.
 - Permission and form prompts asked by the agent are answered right on the
   phone; **Saved permissions** lets you review and revoke "always allow"
   rules.
+- **Statistics** — open the Sessions menu and choose **Statistics** to see
+  session, prompt, token, tool, and model usage.
 
 Everything you do in the terminal CLI and on the phone happens in the same
 sessions — the phone simply follows along.

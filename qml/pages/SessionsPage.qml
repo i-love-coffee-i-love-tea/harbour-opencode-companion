@@ -70,6 +70,29 @@ Page {
         bridge.new_session(dir)
     }
 
+    function projectName(path) {
+        if (!path) return ""
+        var parts = path.split("/")
+        for (var i = parts.length - 1; i >= 0; i--) {
+            if (parts[i].length > 0)
+                return parts[i]
+        }
+        return path
+    }
+
+    function shortProjectPath(path) {
+        if (!path) return ""
+        var raw = path.split("/")
+        var parts = []
+        for (var i = 0; i < raw.length; i++) {
+            if (raw[i].length > 0)
+                parts.push(raw[i])
+        }
+        if (parts.length <= 3)
+            return path
+        return "…/" + parts.slice(-3).join("/")
+    }
+
     function openRename(id, title) {
         page.renameTargetId = id
         page.renameTargetTitle = title || ""
@@ -121,6 +144,10 @@ Page {
             MenuItem {
                 text: "Refresh"
                 onClicked: bridge.refresh_sessions()
+            }
+            MenuItem {
+                text: "Statistics"
+                onClicked: pageStack.push(Qt.resolvedUrl("StatsPage.qml"))
             }
             MenuItem {
                 text: "Disconnect"

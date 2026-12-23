@@ -2,6 +2,9 @@
 //!
 //! Endpoints used (verified against server 2.4.4, incl. its `/openapi.json`):
 //! - `GET  /api/info`                    — server identity / health
+//! - `POST /api/pair`                    — create a short-lived pairing code
+//! - `GET  /auth/connect/{code}`         — redeem a pairing code for a token
+//! - `GET  /api/experimental/session/stats` — aggregate usage statistics
 //! - `GET  /api/session`                 — session list (`{data:[Session]}`)
 //! - `POST /api/session`                 — create a session at a directory
 //! - `PATCH /api/session/{id}`           — rename (`{"title": …}`)
@@ -136,6 +139,56 @@ impl Client {
     /// `GET /api/info` — also serves as the connection test.
     pub async fn info(&self) -> Result<ServerInfo, String> {
         self.get_json("/api/info").await
+    }
+
+    /// Redeem a `/auth/connect/<code>` pairing link and return its token.
+    /// JSON clients receive the token directly instead of a browser cookie.
+    pub async fn redeem_pairing_code(&self, code: &str) -> Result<String, String> {
+        let path = format!("/auth/connect/{}", urlencode(code));
+        let url = format!("{}{path}", self.base);
+        let resp = self
+            .send(
+                self.http
+                    .get(&url)
+                    .header(reqwest::header::ACCEPT, "application/json"),
+            )
+            .send()
+            .await
+            .map_err(|e| format!("GET {path}: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                let message = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("message")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .filter(|message| !message.is_empty());
+                if let Some(message) = message {
+                    return Err(message);
+                }
+            }
+            return Err(format!("GET {path}: HTTP {status}: {}", truncate(&text, 200)));
+        }
+        let value: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("GET {path}: bad JSON: {e}"))?;
+        value
+            .get("token")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("GET {path}: response has no token"))
+    }
+
+    /// Aggregate session activity, token usage, and tool reliability.
+    pub async fn stats(&self) -> Result<crate::stats::Stats, String> {
+        self.get_json("/api/experimental/session/stats?tools=detail")
+            .await
     }
 
     /// `GET /api/session` — all sessions known to the server.

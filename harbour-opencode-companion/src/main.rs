@@ -12,10 +12,11 @@ use std::ffi::{CStr, CString};
 use std::os::unix::fs::PermissionsExt;
 
 use cpp::cpp;
-use qmetaobject::{qml_register_type, QObjectPinned};
+use qmetaobject::{qml_register_type, QObjectPinned, QByteArray, QString};
 use sailors::sailfishapp::QmlApp;
 
 mod bridge;
+mod qr;
 mod worker;
 
 use bridge::AppBridge;
@@ -107,6 +108,116 @@ fn install_qt_file_logger() {
     }
 }
 
+cpp! {{
+    #include <Secrets/secretmanager.h>
+    #include <Secrets/secret.h>
+    #include <Secrets/storesecretrequest.h>
+    #include <Secrets/storedsecretrequest.h>
+    #include <Secrets/deletesecretrequest.h>
+    #include <Secrets/result.h>
+    #include <QtCore/QByteArray>
+    #include <QtCore/QString>
+
+    static Sailfish::Secrets::Secret::Identifier opencodeSecretIdentifier()
+    {
+        return Sailfish::Secrets::Secret::Identifier(
+            QStringLiteral("opencode-password"),
+            QString(),
+            Sailfish::Secrets::SecretManager::DefaultStoragePluginName);
+    }
+}}
+
+/// Store the OpenCode password as a standalone secret protected by the device
+/// lock. An empty error string means success.
+pub fn store_secret(password: &str) -> Result<(), String> {
+    let password = QByteArray::from(password);
+    let error: QString = unsafe {
+        cpp!([password as "QByteArray"] -> QString as "QString" {
+            Sailfish::Secrets::SecretManager manager;
+            Sailfish::Secrets::Secret secret(opencodeSecretIdentifier());
+            secret.setData(password);
+            secret.setType(Sailfish::Secrets::Secret::TypeBlob);
+
+            Sailfish::Secrets::StoreSecretRequest request;
+            request.setManager(&manager);
+            request.setSecretStorageType(
+                Sailfish::Secrets::StoreSecretRequest::StandaloneDeviceLockSecret);
+            request.setDeviceLockUnlockSemantic(
+                Sailfish::Secrets::SecretManager::DeviceLockKeepUnlocked);
+            request.setAccessControlMode(
+                Sailfish::Secrets::SecretManager::OwnerOnlyMode);
+            request.setEncryptionPluginName(
+                Sailfish::Secrets::SecretManager::DefaultEncryptionPluginName);
+            request.setUserInteractionMode(
+                Sailfish::Secrets::SecretManager::SystemInteraction);
+            request.setSecret(secret);
+            request.startRequest();
+            request.waitForFinished();
+
+            if (request.result().code() == Sailfish::Secrets::Result::Succeeded)
+                return QString();
+            if (!request.result().errorMessage().isEmpty())
+                return request.result().errorMessage();
+            return QStringLiteral("Secret Store request failed");
+        })
+    };
+    let message: String = error.into();
+    if message.is_empty() { Ok(()) } else { Err(message) }
+}
+
+/// Remove the previous standalone password before storing its replacement.
+/// Standalone secrets cannot be overwritten directly by StoreSecretRequest.
+pub fn delete_secret() -> Result<(), String> {
+    let error: QString = unsafe {
+        cpp!([] -> QString as "QString" {
+            Sailfish::Secrets::SecretManager manager;
+            Sailfish::Secrets::DeleteSecretRequest request;
+            request.setManager(&manager);
+            request.setIdentifier(opencodeSecretIdentifier());
+            request.setUserInteractionMode(
+                Sailfish::Secrets::SecretManager::SystemInteraction);
+            request.startRequest();
+            request.waitForFinished();
+            if (request.result().code() == Sailfish::Secrets::Result::Succeeded)
+                return QString();
+            if (!request.result().errorMessage().isEmpty())
+                return request.result().errorMessage();
+            return QStringLiteral("Could not delete existing Secret Store password");
+        })
+    };
+    let message: String = error.into();
+    if message.is_empty() { Ok(()) } else { Err(message) }
+}
+
+/// Load the OpenCode password from Sailfish Secret Store. The worker calls this
+/// after QApplication exists, so device-lock interaction can be serviced.
+pub fn load_secret() -> Result<String, String> {
+    let data: QByteArray = unsafe {
+        cpp!([] -> QByteArray as "QByteArray" {
+            Sailfish::Secrets::SecretManager manager;
+            Sailfish::Secrets::StoredSecretRequest request;
+            request.setManager(&manager);
+            request.setIdentifier(opencodeSecretIdentifier());
+            request.setUserInteractionMode(
+                Sailfish::Secrets::SecretManager::SystemInteraction);
+            request.startRequest();
+            request.waitForFinished();
+            if (request.result().code() != Sailfish::Secrets::Result::Succeeded)
+                return QByteArray();
+            return request.secret().data();
+        })
+    };
+    let password = data
+        .to_str()
+        .map_err(|e| format!("Secret Store password is not UTF-8: {e}"))?
+        .to_string();
+    if password.is_empty() {
+        Err("No saved OpenCode password in Sailfish Secret Store".to_string())
+    } else {
+        Ok(password)
+    }
+}
+
 fn main() {
     init_logging();
     log::info!("harbour-opencode-companion starting");
@@ -127,18 +238,6 @@ fn main() {
     let bridge_pinned = unsafe { QObjectPinned::new(&bridge) };
     let (cmds, shared) = bridge_pinned.borrow().queues();
 
-    // Auto-connect to the last successful server, if any. The connect command
-    // is processed by the worker as soon as its loop starts.
-    let settings = oc_client::Settings::load();
-    if settings.is_configured() {
-        log::info!("auto-connecting to {}", settings.server_url);
-        bridge_pinned.borrow().connect(
-            &settings.server_url,
-            &settings.username,
-            &settings.password,
-        );
-    }
-
     // All IO lives off the Qt main thread; the bridge queues are the only
     // coupling.
     let worker = worker::spawn(cmds, shared);
@@ -151,6 +250,19 @@ fn main() {
     // are not needed for v1.
     let mut app = QmlApp::application(APP_NAME.to_string());
     install_qt_file_logger();
+
+    // Auto-connect only after QApplication exists. The worker resolves an empty
+    // settings password through Sailfish Secret Store before connecting.
+    let settings = oc_client::Settings::load();
+    if settings.is_configured() {
+        log::info!("auto-connecting to {}", settings.server_url);
+        bridge_pinned.borrow().connect(
+            &settings.server_url,
+            &settings.username,
+            &settings.password,
+        );
+    }
+
     app.set_object_property("bridge".into(), bridge_pinned);
     app.set_source(QmlApp::path_to(MAIN_QML.into()));
     app.show_full_screen();

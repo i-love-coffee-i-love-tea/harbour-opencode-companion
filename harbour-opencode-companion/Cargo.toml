@@ -1,6 +1,6 @@
 [package]
 name = "harbour-opencode-companion"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "Native Sailfish OS client for a remote opencode server"
 
@@ -16,6 +16,8 @@ futures-util = { workspace = true }
 # The cpp! macro installs the Qt message handler behind the qtlog.txt
 # diagnostic (see src/main.rs); cpp_build compiles it at build time.
 cpp = "0.5"
+image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg"] }
+rqrr = { version = "=0.10.1", default-features = false }
 
 [build-dependencies]
 cpp_build = "0.5"

@@ -36,6 +36,17 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-22">
+      <description>
+        <p>QR pairing, usage statistics, and Secret Store password storage.</p>
+        <ul>
+          <li>Scan a QR code to pair with an opencode server.</li>
+          <li>View activity, token, cost, model, and tool reliability statistics.</li>
+          <li>Store the server password in Sailfish Secret Store with a settings fallback.</li>
+          <li>Improve new-session project selection.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-07">
       <description>
         <p>Initial release of OpenCode Companion for Sailfish OS.</p>
