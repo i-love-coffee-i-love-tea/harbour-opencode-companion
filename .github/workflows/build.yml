@@ -75,6 +75,8 @@ jobs:
     needs: [version-check, test]
     runs-on: ubuntu-latest
     strategy:
+      # Report every arch, don't cancel siblings after the first failure
+      fail-fast: false
       matrix:
         arch: [aarch64, armv7hl, i486]
     steps:
@@ -83,12 +85,26 @@ jobs:
         with:
           submodules: recursive
 
+      # Same invocation as R1tschY/sailfish-build-rpm@v1 (single `mb2 build`,
+      # auto-prepare), but logged to a file: job logs need auth to download,
+      # annotations do not — see the failure step below.
       - name: Build RPM package
-        uses: R1tschY/sailfish-build-rpm@v1
-        with:
-          arch: ${{ matrix.arch }}
-          release: '5.1.0.11'
-          output-dir: ./rpms
+        run: |
+          chmod 777 .
+          mkdir -p rpms && chmod 777 rpms
+          docker run --rm --privileged \
+            --volume "$PWD:/home/mersdk/project" \
+            --workdir /home/mersdk/project \
+            ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }} \
+            mb2 --output-dir /home/mersdk/project/rpms \
+               -t SailfishOS-5.1.0.11-${{ matrix.arch }} build -j4 \
+            2>&1 | tee mb2.log
+
+      - name: Surface build error
+        if: failure()
+        run: |
+          grep -E '^error|^make.*Error| RPM build errors|error: ' mb2.log | tail -15 | sed 's/%/%25/g; s/^/::error::/' || true
+          tail -30 mb2.log | sed 's/%/%25/g; s/^/::error::[tail] /'
 
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v7
