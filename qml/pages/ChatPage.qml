@@ -623,7 +623,10 @@ Page {
                             initial: fl.default === true })
                 continue
             }
-            if ((fl.title || "").length > 0) rows.push({ kind: "title", title: fl.title })
+            if ((fl.title || "").length > 0) {
+                rows.push({ kind: "title", title: fl.title,
+                            desc: fl.description || "" })
+            }
             if (fl.type === "string" && fl.options && fl.options.length > 0) {
                 // Single-select string field (the CLI shows bullets): one
                 // exclusive bullet per option, plus a free-text row unless
@@ -1842,6 +1845,18 @@ Page {
                         wrapMode: Text.Wrap
                         color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeExtraSmall
+                    }
+
+                    // The field's description — in question dialogs this is
+                    // the actual question text, so it gets a readable style.
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        visible: modelData.kind === "title" && (modelData.desc || "").length > 0
+                        text: modelData.desc || ""
+                        wrapMode: Text.Wrap
+                        color: Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeSmall
                     }
 
                     // string / number / integer -> text field. The initial
