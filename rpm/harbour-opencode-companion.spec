@@ -1,7 +1,7 @@
 Name:       harbour-opencode-companion
 Summary:    OpenCode companion for Sailfish OS
-Version:    0.2.0
-Release:    19
+Version:    0.2.1
+Release:    1
 Group:      Applications
 License:    MIT
 URL:        https://github.com/i-love-coffee-i-love-tea/harbour-opencode-companion
