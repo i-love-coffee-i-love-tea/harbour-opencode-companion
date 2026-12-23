@@ -90,6 +90,7 @@ jobs:
       # annotations do not — see the failure step below.
       - name: Build RPM package
         run: |
+          set -o pipefail
           chmod 777 .
           mkdir -p rpms && chmod 777 rpms
           docker run --rm --privileged \
@@ -104,7 +105,7 @@ jobs:
         if: failure()
         run: |
           grep -E '^error|^make.*Error| RPM build errors|error: ' mb2.log | tail -15 | sed 's/%/%25/g; s/^/::error::/' || true
-          tail -30 mb2.log | sed 's/%/%25/g; s/^/::error::[tail] /'
+          tail -25 mb2.log | sed 's/%/%25/g; s/^/::error::[tail] /' || true
 
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v7
