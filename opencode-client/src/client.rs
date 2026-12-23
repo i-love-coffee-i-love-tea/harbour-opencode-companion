@@ -61,11 +61,23 @@ pub struct Client {
     auth: Option<(String, String)>,
 }
 
+/// Half-dead servers (sleeping laptop, flaky wifi) must not be able to park
+/// a request forever: TCP connect is bounded, every unary call carries a
+/// whole-request timeout. The event stream is exempt from the request
+/// timeout and instead watched with [`EVENT_IDLE_TIMEOUT`].
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const EVENT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
 impl Client {
     /// `base` like `http://192.168.0.226:49374` (no trailing slash).
     pub fn new(base: String, auth: Option<(String, String)>) -> Self {
+        let http = ReqwestClient::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| ReqwestClient::new());
         Self {
-            http: ReqwestClient::new(),
+            http,
             base: base.trim_end_matches('/').to_string(),
             auth,
         }
@@ -75,11 +87,18 @@ impl Client {
         &self.base
     }
 
-    fn send(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    /// Attach credentials only — for long-lived requests (the event stream)
+    /// that must not inherit the unary request timeout.
+    fn authed(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.auth {
             Some((user, pass)) => builder.basic_auth(user, Some(pass)),
             None => builder,
         }
+    }
+
+    /// Every unary call: credentials + whole-request timeout.
+    fn send(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        self.authed(builder).timeout(REQUEST_TIMEOUT)
     }
 
     /// GET a path and return the raw JSON envelope (still wrapped in
@@ -602,7 +621,7 @@ impl Client {
     pub async fn event_stream(&self) -> Result<ByteStream, String> {
         let url = format!("{}/api/event", self.base);
         let resp = self
-            .send(self.http.get(&url))
+            .authed(self.http.get(&url))
             .send()
             .await
             .map_err(|e| format!("event stream: {e}"))?;
@@ -630,12 +649,30 @@ pub async fn events(client: &Client) -> Result<impl Stream<Item = Result<EventEn
                 if let Some(frame) = frames.pop_front() {
                     return Some((parse_envelope(frame), (stream, parser, frames)));
                 }
-                match futures_util::StreamExt::next(&mut stream).await {
-                    Some(Ok(bytes)) => {
+                // Idle detection: the server heartbeats well below
+                // EVENT_IDLE_TIMEOUT, so silence that long means the
+                // connection died without a TCP close — yield Err and let
+                // the worker reconnect.
+                let next = tokio::time::timeout(
+                    EVENT_IDLE_TIMEOUT,
+                    futures_util::StreamExt::next(&mut stream),
+                )
+                .await;
+                match next {
+                    Ok(Some(Ok(bytes))) => {
                         parser.feed(&bytes, &mut frames);
                     }
-                    Some(Err(e)) => return Some((Err(e), (stream, parser, frames))),
-                    None => return None,
+                    Ok(Some(Err(e))) => return Some((Err(e), (stream, parser, frames))),
+                    Ok(None) => return None,
+                    Err(_) => {
+                        return Some((
+                            Err(format!(
+                                "event stream idle for {}s",
+                                EVENT_IDLE_TIMEOUT.as_secs()
+                            )),
+                            (stream, parser, frames),
+                        ));
+                    }
                 }
             }
         },

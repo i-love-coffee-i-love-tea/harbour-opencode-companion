@@ -185,16 +185,32 @@ impl State {
         match client.info().await {
             Ok(info) => {
                 log::info!("connected to opencode {} on {}", info.version, info.hostname.as_deref().unwrap_or("?"));
-                if let Err(e) = crate::delete_secret() {
-                    log::debug!("Secret Store delete before replace: {e}");
-                }
-                let secret_saved = match crate::store_secret(&password) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        log::warn!("could not store OpenCode password in Secret Store: {e}");
-                        false
+                // Keep the Secret Store in sync with the verified password.
+                // A standalone secret cannot be overwritten (the store API
+                // requires delete-then-store), so the store is only touched
+                // when the stored value actually differs — and the previous
+                // secret is restored if writing the new one fails, so a
+                // secret-service hiccup cannot lose the only credential.
+                let mut secret_saved = true;
+                match crate::load_secret() {
+                    Ok(stored) if stored == password => {}
+                    Ok(stored) => {
+                        let _ = crate::delete_secret();
+                        if let Err(e) = crate::store_secret(&password) {
+                            log::warn!("could not store OpenCode password in Secret Store: {e}");
+                            if let Err(e2) = crate::store_secret(&stored) {
+                                log::warn!("could not restore previous Secret Store password: {e2}");
+                            }
+                            secret_saved = false;
+                        }
                     }
-                };
+                    Err(_) => {
+                        if let Err(e) = crate::store_secret(&password) {
+                            log::warn!("could not store OpenCode password in Secret Store: {e}");
+                            secret_saved = false;
+                        }
+                    }
+                }
                 if secret_saved {
                     log::info!("OpenCode password stored in Sailfish Secret Store");
                 }
