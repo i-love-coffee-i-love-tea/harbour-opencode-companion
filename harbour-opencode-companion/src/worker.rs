@@ -212,7 +212,7 @@ impl State {
                     }
                 }
                 if secret_saved {
-                    log::info!("OpenCode password stored in Sailfish Secret Store");
+                    log::info!("OpenCode password is in the Sailfish Secret Store");
                 }
                 let settings = Settings {
                     server_url: url,
