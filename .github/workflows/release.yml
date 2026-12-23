@@ -120,8 +120,11 @@ jobs:
           path: ~/.cache/sfdk-sdk-oci
           key: sfdk-sdk-5.1.0.11-${{ matrix.arch }}-${{ steps.sdkimg.outputs.digest }}
 
+      # On load failure the image tag is simply absent and `docker run`
+      # pulls as before — caching may degrade, never break.
       - name: Load SDK image from cache
         if: steps.sdkcache.outputs.cache-hit == 'true'
+        continue-on-error: true
         env:
           SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
         run: skopeo copy "oci:$HOME/.cache/sfdk-sdk-oci:$SDK_IMAGE" "docker-daemon:$SDK_IMAGE"
@@ -148,11 +151,16 @@ jobs:
           grep -E '^error|^make.*Error| RPM build errors|error: ' mb2.log | tail -15 | sed 's/%/%25/g; s/^/::error::/' || true
           tail -25 mb2.log | sed 's/%/%25/g; s/^/::error::[tail] /' || true
 
+      # Cache maintenance must never fail a good build (skopeo creates the
+      # leaf dir but not parents — /home/runner/.cache is absent on runners).
       - name: Save SDK image to cache
         if: steps.sdkcache.outputs.cache-hit != 'true' && success()
+        continue-on-error: true
         env:
           SDK_IMAGE: ghcr.io/r1tschy/sailfishos-platform-sdk:5.1.0.11-${{ matrix.arch }}
-        run: skopeo copy "docker-daemon:$SDK_IMAGE" "oci:$HOME/.cache/sfdk-sdk-oci:$SDK_IMAGE"
+        run: |
+          mkdir -p "$HOME/.cache"
+          skopeo copy "docker-daemon:$SDK_IMAGE" "oci:$HOME/.cache/sfdk-sdk-oci:$SDK_IMAGE"
 
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v7
