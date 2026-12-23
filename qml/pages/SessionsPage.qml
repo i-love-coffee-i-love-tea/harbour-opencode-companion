@@ -172,37 +172,44 @@ Page {
         // JS array of session objects; the delegate reads `modelData`.
         model: page.sessions
 
-        delegate: BackgroundItem {
+        delegate: ListItem {
             id: item
             width: ListView.view.width
-            height: contents.height + 2 * Theme.paddingMedium
+            contentHeight: contents.height + 2 * Theme.paddingMedium
 
-            // Long-press: rename / delete via Sailfish context menu.
-            ContextMenu {
-                id: menu
+            // Long-press rename / delete. A ListItem feeds the menu to
+            // Silica's ViewItem, which opens it on press-and-hold and
+            // EXPANDS the row around it (implicitHeight = menu + content).
+            // (The earlier custom BackgroundItem kept a fixed row height,
+            // so the menu grew beyond the row and painted over the
+            // neighbouring rows' content.)
+            menu: ContextMenu {
                 MenuItem {
                     text: "Rename"
                     onClicked: page.openRename(modelData.id, modelData.title)
                 }
                 MenuItem {
                     text: "Delete"
-                    onClicked: deleteRemorse.show(item)
-                }
-            }
-
-            RemorseItem {
-                id: deleteRemorse
-                onTriggered: {
-                    bridge.delete_session(modelData.id)
-                    page.sessionsVersion = -1
+                    onClicked: {
+                        var sid = modelData.id
+                        item.remorseAction("Delete", function () {
+                            bridge.delete_session(sid)
+                            page.sessionsVersion = -1
+                        })
+                    }
                 }
             }
 
             Column {
                 id: contents
-                width: parent.width - 2 * Theme.horizontalPageMargin
+                // Direct child of the row: keeps our own margins instead of
+                // the ColumnController slot, and hides while the context
+                // menu is expanded (ViewItem dims the delegate itself).
+                parent: item
+                visible: !item.menuOpen
                 x: Theme.horizontalPageMargin
                 y: Theme.paddingMedium
+                width: item.width - 2 * Theme.horizontalPageMargin
                 spacing: Theme.paddingSmall
 
                 Row {
@@ -248,7 +255,6 @@ Page {
             }
 
             onClicked: pageStack.push(Qt.resolvedUrl("ChatPage.qml"), { sessionId: modelData.id })
-            onPressAndHold: menu.open(item)
         }
 
         VerticalScrollDecorator {}
