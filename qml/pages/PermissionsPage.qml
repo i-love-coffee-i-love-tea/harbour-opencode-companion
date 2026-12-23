@@ -24,6 +24,11 @@ Page {
     property int savedVersion: -1
     /// Id of the row whose revoke is in flight (blocks double taps).
     property string revoking: ""
+    /// The first fetch result has arrived — before that, "No rules saved
+    /// yet" would be misleading: the list is still loading.
+    property bool loaded: false
+    /// The fetch never answered (e.g. disconnected): stop showing "loading".
+    property bool loadTimedOut: false
 
     function fmtDate(ms) {
         if (!ms) return ""
@@ -52,6 +57,8 @@ Page {
                     page.savedVersion = s.savedPermissionsVersion
                     var o = JSON.parse(bridge.saved_permissions_json())
                     page.projectId = o.project || ""
+                    page.loaded = true
+                    page.loadTimedOut = false
                     var data = o.data
                     if (data && data.error !== undefined) {
                         page.errorText = data.error
@@ -74,6 +81,14 @@ Page {
         if (page.sessionId.length > 0) bridge.list_saved_permissions()
     }
 
+    // The worker answers a fetch only while connected; if nothing came back
+    // within 15 s, say so instead of spinning "loading" forever.
+    Timer {
+        interval: 15000
+        running: page.status === PageStatus.Active && !page.loaded
+        onTriggered: page.loadTimedOut = true
+    }
+
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: contentCol.height + Theme.paddingLarge
@@ -94,6 +109,8 @@ Page {
                 title: "Saved permissions"
                 description: {
                     if (page.errorText.length > 0) return page.errorText
+                    if (!page.loaded)
+                        return page.loadTimedOut ? "could not load" : "loading…"
                     if (page.saved.length === 0) return "none"
                     return page.saved.length + (page.saved.length === 1
                                                 ? " rule" : " rules")
@@ -112,13 +129,37 @@ Page {
             }
 
             Label {
-                visible: page.errorText.length === 0 && page.saved.length === 0
+                visible: page.loaded && page.errorText.length === 0 && page.saved.length === 0
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 text: "No rules saved yet. \"Always allow\" answers from the\npermission dialog are remembered here."
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
+            }
+
+            Row {
+                visible: !page.loaded && page.errorText.length === 0
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                spacing: Theme.paddingMedium
+                opacity: 0.7
+
+                BusyIndicator {
+                    running: visible
+                    size: BusyIndicatorSize.small
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: page.loadTimedOut
+                          ? "Loading failed — pull down to retry."
+                          : "Loading saved permissions…"
+                    wrapMode: Text.Wrap
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeSmall
+                }
             }
 
             Repeater {

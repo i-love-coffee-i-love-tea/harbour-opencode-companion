@@ -20,6 +20,11 @@ Page {
     property var diffs: []
     property string diffError: ""
     property int diffVersion: -1
+    /// The first fetch result for this session has arrived — until then the
+    /// page must not claim "no files changed", it is still loading.
+    property bool loaded: false
+    /// The fetch never answered (e.g. disconnected): stop showing "loading".
+    property bool loadTimedOut: false
     // Expanded cards, keyed by list index (stable across patch refreshes).
     property var expanded: ({})
 
@@ -54,23 +59,58 @@ Page {
     // Split a unified diff patch into lines tagged by visual class. A patch
     // is a train of "\\n"-separated lines starting with `+`, `-`, ` ` (ctx)
     // or `@@` (hunk header); a trailing empty line is dropped.
-    function patchLines(patch) {
+    //
+    // Long runs of unchanged lines are collapsed into a single
+    // "⋯ N unchanged lines · tap to show" row so the actual changes are
+    // easy to jump between (the server already trims to `context=3`; this
+    // also guards whole-file patches from older servers). `fileIdx` keeps
+    // the collapse keys stable per card.
+    function patchLines(patch, fileIdx) {
         if (!patch) return []
-        var out = []
+        var raw = []
         var lines = patch.split("\n")
         for (var i = 0; i < lines.length; i++) {
             var l = lines[i]
             if (l.length === 0) continue
             var c = l.charAt(0)
-            if (l.indexOf("@@") === 0) out.push({ kind: "hunk", text: l })
+            if (l.indexOf("@@") === 0) raw.push({ kind: "hunk", text: l })
             else if (l.indexOf("+++ ") === 0 || l.indexOf("--- ") === 0
                      || l.indexOf("diff --git") === 0 || l.indexOf("index ") === 0)
-                out.push({ kind: "hunk", text: l })
-            else if (c === "+") out.push({ kind: "add", text: l })
-            else if (c === "-") out.push({ kind: "del", text: l })
-            else out.push({ kind: "ctx", text: l })
+                raw.push({ kind: "hunk", text: l })
+            else if (c === "+") raw.push({ kind: "add", text: l })
+            else if (c === "-") raw.push({ kind: "del", text: l })
+            else raw.push({ kind: "ctx", text: l })
+        }
+        var out = []
+        var i = 0
+        while (i < raw.length) {
+            if (raw[i].kind !== "ctx") { out.push(raw[i]); i++; continue }
+            var j = i
+            while (j < raw.length && raw[j].kind === "ctx") j++
+            var key = fileIdx + ":" + i
+            if (j - i > 8 && page.openRuns[key] !== true) {
+                for (var a = i; a < i + 4; a++) out.push(raw[a])
+                out.push({ kind: "collapse", key: key,
+                           text: "⋯  " + (j - i - 8) + " unchanged lines  ·  tap to show" })
+                for (var b = j - 4; b < j; b++) out.push(raw[b])
+            } else {
+                for (; i < j; i++) out.push(raw[i])
+            }
+            i = j
         }
         return out
+    }
+
+    /// Tap-to-show state of the collapsed unchanged runs, keyed per card
+    /// and run (same replace-object pattern as `expanded`).
+    property var openRuns: ({})
+
+    function toggleRun(key) {
+        var next = {}
+        var e = page.openRuns
+        for (var k in e) next[k] = e[k]
+        next[key] = !e[key]
+        page.openRuns = next
     }
 
     function lineColor(k) {
@@ -94,7 +134,7 @@ Page {
                        status: d.status || "",
                        additions: d.additions || 0,
                        deletions: d.deletions || 0,
-                       lines: page.patchLines(d.patch || "") })
+                       lines: page.patchLines(d.patch || "", i) })
         }
         return out
     }
@@ -114,6 +154,8 @@ Page {
                     page.diffVersion = s.diffVersion
                     var d = JSON.parse(bridge.diff_json())
                     if (d.session === page.sessionId) {
+                        page.loaded = true
+                        page.loadTimedOut = false
                         if (d.data && d.data.error !== undefined) {
                             page.diffError = d.data.error
                             page.diffs = []
@@ -131,6 +173,14 @@ Page {
 
     Component.onCompleted: {
         if (page.sessionId.length > 0) bridge.fetch_session_diff(page.sessionId)
+    }
+
+    // The worker answers a fetch only while connected; if nothing came back
+    // within 15 s, say so instead of spinning "loading" forever.
+    Timer {
+        interval: 15000
+        running: page.status === PageStatus.Active && !page.loaded
+        onTriggered: page.loadTimedOut = true
     }
 
     // ---- UI ---------------------------------------------------------------------
@@ -155,14 +205,42 @@ Page {
                 title: "Changes"
                 description: {
                     if (page.diffError.length > 0) return page.diffError
+                    if (!page.loaded)
+                        return page.loadTimedOut ? "could not load changes"
+                                                 : "loading changes…"
                     if (page.diffs.length === 0) return "no file changes"
                     return page.diffs.length + " files  ·  +" + page.totalAdditions()
                            + " −" + page.totalDeletions()
                 }
             }
 
+            // First-load state: the diff is still on its way.
+            Row {
+                visible: !page.loaded && page.diffError.length === 0
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                spacing: Theme.paddingMedium
+                opacity: 0.7
+
+                BusyIndicator {
+                    running: visible
+                    size: BusyIndicatorSize.small
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: page.loadTimedOut
+                          ? "Loading the changes failed — pull down to retry."
+                          : "Loading changes…"
+                    wrapMode: Text.Wrap
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
+
             Label {
-                visible: page.diffs.length === 0 && page.diffError.length === 0
+                visible: page.loaded && page.diffs.length === 0 && page.diffError.length === 0
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 text: "This session has not changed any files yet."
@@ -249,12 +327,23 @@ Page {
                                     model: card.entry.lines || []
                                     delegate: Label {
                                         property var patchLine: modelData
+                                        readonly property bool isCollapse:
+                                            patchLine.kind === "collapse"
                                         text: patchLine.text || ""
                                         textFormat: Text.PlainText
                                         wrapMode: Text.NoWrap
-                                        color: page.lineColor(patchLine.kind)
+                                        color: isCollapse ? Theme.highlightColor
+                                                          : page.lineColor(patchLine.kind)
+                                        opacity: isCollapse ? 0.8 : 1.0
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                         font.family: "DejaVu Sans Mono"
+
+                                        // Collapsed unchanged runs expand on tap.
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            enabled: parent.isCollapse
+                                            onClicked: page.toggleRun(parent.patchLine.key)
+                                        }
                                     }
                                 }
                             }

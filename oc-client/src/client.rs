@@ -511,10 +511,13 @@ impl Client {
             .await
     }
 
-    /// `GET /api/session/{id}/diff` — per-file diffs of the session's turns
-    /// (`FileDiff.Info`: file, patch, additions, deletions, status).
+    /// `GET /api/session/{id}/diff?context=3` — per-file diffs of the
+    /// session's turns (`FileDiff.Info`: file, patch, additions, deletions,
+    /// status). `context=3` limits each hunk to three unchanged lines around
+    /// every change — omitting it makes the server return FULL-FILE patches,
+    /// which drown the diff view in unchanged lines.
     pub async fn session_diff(&self, session_id: &str) -> Result<Vec<serde_json::Value>, String> {
-        self.get_json(&format!("/api/session/{}/diff", urlencode(session_id)))
+        self.get_json(&format!("/api/session/{}/diff?context=3", urlencode(session_id)))
             .await
     }
 
@@ -1031,7 +1034,33 @@ mod ext_tests {
         assert!(saved.path.contains("projectID=pr1"), "{}", saved.path);
         let del = hits.iter().find(|h| h.method == "DELETE").unwrap();
         assert_eq!(del.path, "/api/permission/saved/ps1");
-        let d = hits.iter().find(|h| h.path == "/api/session/ses_1/diff").unwrap();
+        let d = hits.iter().find(|h| h.path == "/api/session/ses_1/diff?context=3").unwrap();
         assert_eq!(d.method, "GET");
+    }
+
+    #[test]
+    fn ext_pairing_expired_error_uses_server_message() {
+        let m = spawn_mock(vec![(
+            "/auth/connect/",
+            401,
+            r#"{"_tag":"UnauthorizedError","message":"Pairing link expired or already used"}"#,
+        )]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let error = rt.block_on(c.redeem_pairing_code("old-code")).unwrap_err();
+        assert_eq!(error, "Pairing link expired or already used");
+    }
+
+    #[test]
+    fn ext_pairing_other_unauthorized_uses_server_message() {
+        let m = spawn_mock(vec![(
+            "/auth/connect/",
+            401,
+            r#"{"_tag":"UnauthorizedError","message":"Invalid pairing code"}"#,
+        )]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let error = rt.block_on(c.redeem_pairing_code("bad-code")).unwrap_err();
+        assert_eq!(error, "Invalid pairing code");
     }
 }
