@@ -74,6 +74,7 @@ jobs:
     name: Build RPM (${{ matrix.arch }})
     needs: [version-check, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       # Report every arch, don't cancel siblings after the first failure
       fail-fast: false
