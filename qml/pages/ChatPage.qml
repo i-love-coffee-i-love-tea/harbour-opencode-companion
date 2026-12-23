@@ -1681,20 +1681,22 @@ Page {
     // "providerID/id"). Dialog role is a Page-stack item, so it blocks scrolling
     // of the page behind it (Silica standard).
     //
-    // Long list -> a plain Column inside a Flickable with contentHeight:
-    // Dialogs in Silica do not scroll their content by themselves.
+    // Long list -> a Flickable over nearly the full screen height. (SFOS
+    // 5.1's Silica Dialog has no `allowVerticalScrolling` property — the
+    // Dialog must scroll its content itself; an early height cap of 700 px
+    // trapped the scrollable area in the top third of the screen.)
 
     Dialog {
         id: modelDialog
 
-        // Dialog content: a capped scrolling list (the model list can be
-        // long — 20+ providers × models on a real server).
+        // The model list can be long — 20+ providers × models on a real
+        // server — so it scrolls over almost the whole screen.
         onDone: page.modelDlgShown = false
 
         Flickable {
             id: modelFlick
             width: parent.width
-            height: Math.min(contentCol.height, 700)
+            height: Math.min(contentCol.height, Screen.height - Theme.itemSizeLarge)
             contentHeight: contentCol.height
             clip: true
             flickableDirection: Flickable.VerticalFlick

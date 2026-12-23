@@ -290,64 +290,78 @@ Page {
     Dialog {
         id: newSessionDialog
 
+        // The project list can grow past one screen: a Flickable over nearly
+        // the full screen height scrolls it (SFOS 5.1 Dialogs do not scroll
+        // their content by themselves).
         onDone: page.newDlgShown = false
 
-        Column {
+        Flickable {
             width: parent.width
+            height: Math.min(newSessionCol.height,
+                             Screen.height - Theme.itemSizeLarge)
+            contentHeight: newSessionCol.height
+            clip: true
+            flickableDirection: Flickable.VerticalFlick
 
-            DialogHeader {
-                title: "New session"
-                acceptText: "Create"
-                cancelText: "Cancel"
-            }
+            Column {
+                id: newSessionCol
+                width: parent.width
 
-            // Project list from the server: one row per project (canonical
-            // directory); tapping picks it.
-            Repeater {
-                model: page.projects
-                delegate: BackgroundItem {
-                    width: parent.width
-                    height: projCol.height + 2 * Theme.paddingSmall
-                    highlighted: page.newSessionDir === modelData.canonical
-
-                    Column {
-                        id: projCol
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * Theme.horizontalPageMargin
-                        y: Theme.paddingSmall
-                        spacing: Theme.paddingSmall / 2
-
-                        Label {
-                            width: parent.width
-                            text: modelData.name || modelData.canonical || ""
-                            elide: Text.ElideRight
-                            color: page.newSessionDir === modelData.canonical
-                                   ? Theme.highlightColor : Theme.primaryColor
-                            font.pixelSize: Theme.fontSizeSmall
-                        }
-
-                        Label {
-                            width: parent.width
-                            visible: text.length > 0
-                            text: modelData.name ? modelData.canonical || "" : ""
-                            elide: Text.ElideMiddle
-                            color: Theme.secondaryColor
-                            font.pixelSize: Theme.fontSizeExtraSmall
-                            opacity: 0.8
-                        }
-                    }
-
-                    onClicked: page.newSessionDir = modelData.canonical
+                DialogHeader {
+                    title: "New session"
+                    acceptText: "Create"
+                    cancelText: "Cancel"
                 }
-            }
 
-            Label {
-                visible: page.projects.length === 0
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: "No projects known to the server."
-                color: Theme.secondaryColor
-                font.pixelSize: Theme.fontSizeSmall
+                // Project list from the server: one row per project (canonical
+                // directory); tapping picks it.
+                Repeater {
+                    model: page.projects
+                    delegate: BackgroundItem {
+                        width: parent.width
+                        height: projCol.height + 2 * Theme.paddingSmall
+                        highlighted: page.newSessionDir === modelData.canonical
+
+                        Column {
+                            id: projCol
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * Theme.horizontalPageMargin
+                            y: Theme.paddingSmall
+                            spacing: Theme.paddingSmall / 2
+
+                            Label {
+                                width: parent.width
+                                text: modelData.name || page.projectName(modelData.canonical)
+                                      || modelData.canonical || ""
+                                elide: Text.ElideRight
+                                color: page.newSessionDir === modelData.canonical
+                                       ? Theme.highlightColor : Theme.primaryColor
+                                font.pixelSize: Theme.fontSizeSmall
+                            }
+
+                            Label {
+                                width: parent.width
+                                visible: text.length > 0
+                                text: page.shortProjectPath(modelData.canonical)
+                                elide: Text.ElideMiddle
+                                color: Theme.secondaryColor
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                opacity: 0.8
+                            }
+                        }
+
+                        onClicked: page.newSessionDir = modelData.canonical
+                    }
+                }
+
+                Label {
+                    visible: page.projects.length === 0
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * Theme.horizontalPageMargin
+                    text: "No projects known to the server."
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeSmall
+                }
             }
         }
 
