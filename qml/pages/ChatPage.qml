@@ -504,10 +504,42 @@ Page {
     function setFormAnswer(key, value) {
         var a = page.formAnswers
         a[key] = value
+        // Free text TYPED into a select field's box deselects that field's
+        // bullets — the last interaction (bullet or typing) wins. Emptying
+        // the box does NOT deselect (that is a bullet pick clearing it).
+        var base = ""
+        if (key.length > 8 && key.slice(-8) === "__custom") {
+            base = key.slice(0, -8)
+            if (String(value).trim().length > 0) delete a[base]
+        }
         page.formAnswers = a
         // Any edit means the user is fixing the previous attempt — the
         // buttons become live again even if the server note didn't change.
         page.formBusy = false
+        if (base.length > 0) {
+            for (var i = 0; i < formRepeater.count; i++) {
+                var it = formRepeater.itemAt(i)
+                if (it && it.applyRadio) it.applyRadio(base, a[base])
+            }
+        }
+    }
+
+    // Single-select pick: store the option, clear the field's free-text
+    // box and re-check only the clicked bullet. Radio state lives in the
+    // delegates (formAnswers is mutated in place, so no live binding on
+    // it would refresh the siblings).
+    function selectFormOption(key, value) {
+        var a = page.formAnswers
+        a[key] = value
+        a[key + "__custom"] = ""
+        page.formAnswers = a
+        page.formBusy = false
+        for (var i = 0; i < formRepeater.count; i++) {
+            var it = formRepeater.itemAt(i)
+            if (!it) continue
+            if (it.clearCustom) it.clearCustom(key)
+            if (it.applyRadio) it.applyRadio(key, value)
+        }
     }
 
     function toggleFormOption(key, value, on) {
@@ -560,7 +592,31 @@ Page {
                 continue
             }
             if ((fl.title || "").length > 0) rows.push({ kind: "title", title: fl.title })
-            if (fl.type === "string" || fl.type === "number" || fl.type === "integer") {
+            if (fl.type === "string" && fl.options && fl.options.length > 0) {
+                // Single-select string field (the CLI shows bullets): one
+                // exclusive bullet per option, plus a free-text row unless
+                // the server set custom:false. Last interaction wins.
+                var dv = fl.default !== undefined ? String(fl.default) : ""
+                var isOption = false
+                for (var k = 0; k < fl.options.length; k++)
+                    if (String(fl.options[k].value) === dv) isOption = true
+                if (isOption && dv.length > 0) {
+                    var seed = page.formAnswers
+                    seed[fl.key] = dv
+                    page.formAnswers = seed
+                }
+                for (var o = 0; o < fl.options.length; o++) {
+                    rows.push({ kind: "radio", key: fl.key,
+                                value: fl.options[o].value,
+                                label: fl.options[o].label || fl.options[o].value || "",
+                                desc: fl.options[o].description || "" })
+                }
+                if (fl.custom !== false) {
+                    rows.push({ kind: "text", key: fl.key + "__custom", type: "string",
+                                placeholder: "Or type your own answer",
+                                initial: isOption ? "" : dv })
+                }
+            } else if (fl.type === "string" || fl.type === "number" || fl.type === "integer") {
                 rows.push({ kind: "text", key: fl.key, type: fl.type,
                             placeholder: fl.placeholder || "",
                             initial: fl.default !== undefined ? String(fl.default) : "" })
@@ -594,6 +650,16 @@ Page {
             if (fl.hidden === true) continue
             if (fl.type === "external") continue // answered outside the phone
             var v = page.formAnswers[fl.key]
+            if (fl.options && fl.options.length > 0) {
+                // Single-select field: whatever the user touched LAST wins
+                // (selectFormOption clears the box, setFormAnswer unticks
+                // the bullets) — the stored answers already encode that,
+                // a non-empty box simply overrides the bullet.
+                var customv = page.formAnswers[fl.key + "__custom"]
+                if (customv !== undefined && String(customv).trim().length > 0) {
+                    v = String(customv)
+                }
+            }
             if (v === undefined) {
                 if (fl.default !== undefined) {
                     v = fl.default
@@ -1715,10 +1781,24 @@ Page {
             }
 
             Repeater {
+                id: formRepeater
                 model: page.formRows
                 delegate: Column {
                     width: parent.width
                     spacing: 0
+
+                    // Radio-group housekeeping (called by the page after a
+                    // bullet pick or free-text edit — formAnswers is mutated
+                    // in place, so no live binding on it would refresh the
+                    // siblings; these method calls are the notification).
+                    function applyRadio(k, v) {
+                        if (modelData.kind === "radio" && String(modelData.key) === String(k))
+                            radioItem.sel = String(modelData.value) === String(v)
+                    }
+                    function clearCustom(k) {
+                        if (modelData.kind === "text" && String(modelData.key) === String(k) + "__custom")
+                            formText.text = ""
+                    }
 
                     // Field title (text-ish and multiselect fields; boolean
                     // rows carry their title inside the switch itself).
@@ -1737,6 +1817,7 @@ Page {
                     // live binding reading formAnswers back into `text`;
                     // that write-back corrupted booleans into "false".
                     TextField {
+                        id: formText
                         width: parent.width - 2 * Theme.horizontalPageMargin
                         x: Theme.horizontalPageMargin
                         visible: modelData.kind === "text"
@@ -1784,6 +1865,65 @@ Page {
                             if (modelData.kind === "option") {
                                 page.toggleFormOption(modelData.key, modelData.value, checked)
                             }
+                        }
+                    }
+
+                    // single-select option bullet (string field with choices
+                    // — the CLI's bullet list). Silica has no RadioButton,
+                    // so: BackgroundItem + hand-drawn circle. `sel` is plain
+                    // state, driven by applyRadio (see delegate functions).
+                    BackgroundItem {
+                        id: radioItem
+                        width: parent.width
+                        height: radioDescLbl.visible
+                                ? radioDescLbl.y + radioDescLbl.height + Theme.paddingMedium
+                                : radioLbl.y + radioLbl.height + Theme.paddingMedium
+                        visible: modelData.kind === "radio"
+                        property bool sel: false
+                        Component.onCompleted:
+                            sel = String(modelData.value) === String(page.formAnswers[modelData.key])
+                        onClicked: page.selectFormOption(modelData.key, modelData.value)
+
+                        Rectangle {
+                            id: radioDot
+                            x: Theme.horizontalPageMargin
+                            y: radioLbl.y + (radioLbl.height - height) / 2
+                            width: Theme.iconSizeExtraSmall
+                            height: width
+                            radius: width / 2
+                            color: "transparent"
+                            border.width: 2 * Theme.pixelRatio
+                            border.color: radioItem.sel
+                                          ? Theme.highlightColor : Theme.secondaryHighlightColor
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width * 0.5
+                                height: width
+                                radius: width / 2
+                                color: Theme.highlightColor
+                                visible: radioItem.sel
+                            }
+                        }
+                        Label {
+                            id: radioLbl
+                            x: radioDot.x + radioDot.width + Theme.paddingMedium
+                            y: Theme.paddingMedium
+                            width: parent.width - x - Theme.horizontalPageMargin
+                            text: modelData.label || ""
+                            wrapMode: Text.Wrap
+                            color: radioItem.sel ? Theme.highlightColor : Theme.primaryColor
+                            font.pixelSize: Theme.fontSizeMedium
+                        }
+                        Label {
+                            id: radioDescLbl
+                            visible: text.length > 0
+                            x: radioLbl.x
+                            y: radioLbl.y + radioLbl.height + 2
+                            width: radioLbl.width
+                            text: modelData.desc || ""
+                            wrapMode: Text.Wrap
+                            color: Theme.secondaryColor
+                            font.pixelSize: Theme.fontSizeExtraSmall
                         }
                     }
 
