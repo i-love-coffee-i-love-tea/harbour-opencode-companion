@@ -52,12 +52,41 @@ the phone is a thin monitor and chat client.
 # so point it straight to qmake.
 export QMAKE=/usr/bin/qmake
 
-# Cross-compilation setup (following Whisperfish's approach)
+# Cross-compilation setup (following Whisperfish's / rust-sailfish-example's
+# approach): under SB2, rust is "accelerated" (x86 binary), so it needs
+# SB2_RUST_TARGET_TRIPLE to know what arch to emit, plus explicit meego
+# cross compilers and PKG_CONFIG_ALLOW_CROSS for the C side. Without it,
+# cargo builds for its x86 host — on armv7hl ring's C build got x86 flags
+# (-m32 -msse2) through the ARM compiler.
+%ifarch %arm
+export SB2_RUST_TARGET_TRIPLE=armv7-unknown-linux-gnueabihf
+export CFLAGS_armv7_unknown_linux_gnueabihf=$CFLAGS
+export CXXFLAGS_armv7_unknown_linux_gnueabihf=$CXXFLAGS
+%endif
 %ifarch aarch64
 export SB2_RUST_TARGET_TRIPLE=aarch64-unknown-linux-gnu
 export CFLAGS_aarch64_unknown_linux_gnu=$CFLAGS
 export CXXFLAGS_aarch64_unknown_linux_gnu=$CXXFLAGS
 %endif
+%ifarch %ix86
+export SB2_RUST_TARGET_TRIPLE=i686-unknown-linux-gnu
+export CFLAGS_i686_unknown_linux_gnu=$CFLAGS
+export CXXFLAGS_i686_unknown_linux_gnu=$CXXFLAGS
+%endif
+
+# Set meego cross compilers
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=armv7hl-meego-linux-gnueabi-gcc
+export CC_armv7_unknown_linux_gnueabihf=armv7hl-meego-linux-gnueabi-gcc
+export CXX_armv7_unknown_linux_gnueabihf=armv7hl-meego-linux-gnueabi-g++
+export AR_armv7_unknown_linux_gnueabihf=armv7hl-meego-linux-gnueabi-ar
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-meego-linux-gnu-gcc
+export CC_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-gcc
+export CXX_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-g++
+export AR_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-ar
+
+export PKG_CONFIG_ALLOW_CROSS_i686_unknown_linux_gnu=1
+export PKG_CONFIG_ALLOW_CROSS_armv7_unknown_linux_gnueabihf=1
+export PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu=1
 
 rustc --version
 cargo --version
