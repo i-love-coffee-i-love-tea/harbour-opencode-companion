@@ -1335,12 +1335,19 @@ Page {
                 border.color: (msgItem.isUser || msgItem.isSystem)
                               ? "transparent" : Theme.rgba(Theme.secondaryColor, 0.35)
                 border.width: (msgItem.isUser || msgItem.isSystem) ? 0 : 1
+                // Text reflowing to a new line mid-stream can briefly
+                // outgrow `column.height` before the delegate re-lays out
+                // (a frame of overflow past the bubble border). Clip to the
+                // rounded box while the column catches up — without the
+                // radius clip, the first frames of every streamed wrap spill.
+                clip: true
 
                 Column {
                     id: column
                     anchors.centerIn: parent
                     width: msgItem.textWidth - 2 * Theme.paddingMedium
                     spacing: Theme.paddingSmall
+                    clip: true
 
                     // Metadata line: model · time · tok/s (assistant only).
                     Label {
