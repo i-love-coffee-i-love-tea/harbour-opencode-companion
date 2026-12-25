@@ -158,134 +158,159 @@ Page {
                || (t.status === "pending" && page.feed.busy)
     }
 
-    /// Emit one finished run of tool/reasoning parts as render rows: a lone
-    /// part renders as its own row (unchanged behaviour), two or more
-    /// compact into ONE summary row (the CLI's "N commands" group), whose
-    /// member rows appear only while the group is expanded.
+    /// Activity-group label, as in the opencode TUI's `activitySummary`:
+    /// finished work counted by kind — "2 commands, 1 edit, 3 thoughts,
+    /// 4 reads". Running items are not counted; they drive the spinner and
+    /// the `busyLabel` shown while nothing has finished yet.
+    function activityLabel(cmds, edits, thoughts, reads, tools) {
+        var bits = []
+        if (cmds > 0) bits.push(qsTr("%n command", "", cmds))
+        if (edits > 0) bits.push(qsTr("%n edit", "", edits))
+        if (thoughts > 0) bits.push(qsTr("%n thought", "", thoughts))
+        if (reads > 0) bits.push(qsTr("%n read", "", reads))
+        if (tools > 0) bits.push(qsTr("%n tool", "", tools))
+        return bits.join(", ")
+    }
+
+    /// Status line for a still-running item (TUI `busyLabel`): "Thinking…"
+    /// for reasoning, "Running/Preparing <noun>…" for a tool. shell is a
+    /// "command", execute is "code"; other tools keep their own name.
+    function busyLabel(part) {
+        if (part.kind === "reasoning") return qsTr("Thinking…")
+        var name = (part.name || "").toLowerCase()
+        var noun = name === "shell" ? qsTr("command")
+                 : name === "execute" ? qsTr("code")
+                 : (part.name || qsTr("command"))
+        var verb = part.status === "streaming" ? qsTr("Preparing") : qsTr("Running")
+        return verb + " " + noun + "…"
+    }
+
+    /// Emit one activity run — a contiguous run of tool/reasoning parts —
+    /// as render rows, grouped as in the opencode TUI. A lone part renders
+    /// as its own row; two or more compact into ONE summary row whose label
+    /// counts the finished work by kind ("2 commands, 1 read, 3 thoughts").
+    /// The summary carries a spinner while anything in the run is still
+    /// running (and the group is collapsed), a red/green dot once done.
+    /// Member rows appear only while the group is expanded.
     ///
-    /// The summary row carries PRECOMPUTED SCALARS — `rowText` is the
-    /// "N commands · M thoughts" label, `rowRunning`/`rowFailed` drive the
-    /// spinner and dot. The members themselves are NOT stored as a role:
-    /// a `rowParts` array-of-objects role read back as empty on the device
-    /// (Qt 5.6 ListModel role corruption — same family of bugs as the
-    /// null-role and modelData ones documented below), so every collapsed
-    /// group showed "0 commands · 0 thoughts". Scalars round-trip fine.
-    ///
-    /// Row objects use ListModel role names (`rowType`, `rowIdx`, …):
-    /// they are fed to a per-message ListModel (see `syncRows`), and Qt
-    /// 5.6 exposes ListModel entries by their keys, not via `modelData`
-    /// of a plain array — that distinction is what kept the old
-    /// Repeater-over-JS-array design racy (see the delegate comment).
-    //
-    // NO NULL ROLE VALUES: Qt 5.6 stores a null as an invalid QVariant,
-    // and the delegate scope then refuses to resolve the identifier at
-    // all ("ReferenceError: rowParts is not defined", observed on-device
-    // — unguarded bindings in hidden sibling blocks still evaluate).
-    // Empty slots use {} / false instead, which resolve fine.
-    function emitRun(rows, message, parts, ids) {
+    /// The summary row carries PRECOMPUTED SCALARS — `rowText` is the label,
+    /// `rowRunning`/`rowFailed` drive the spinner and dot. The members are
+    /// NOT stored as a role: a `rowParts` array-of-objects role read back as
+    /// empty on the device (Qt 5.6 ListModel role corruption), so scalars
+    /// only. Row objects use ListModel role names (`rowType`, `rowIdx`, …);
+    /// Qt 5.6 exposes ListModel entries by their keys, not via `modelData`
+    /// of a plain array. NO NULL ROLE VALUES: empty slots use {} / false,
+    /// which resolve fine where null would not.
+    function emitActivity(rows, message, parts, ids, start) {
         if (ids.length === 0) return
-        var mk = function (i) {
-            var p = parts[i]
-            return { rowType: p.kind, rowIdx: i, rowPart: p,
-                     rowText: "", rowStart: -1,
-                     rowRunning: false, rowFailed: false }
-        }
         if (ids.length === 1) {
-            rows.push(mk(ids[0]))
+            var solo = parts[ids[0]]
+            rows.push({ rowType: solo.kind, rowIdx: ids[0], rowPart: solo,
+                        rowText: "", rowStart: -1,
+                        rowRunning: false, rowFailed: false })
             return
         }
-        var start = ids[0]
         var cmds = 0
+        var edits = 0
         var thoughts = 0
+        var reads = 0
+        var tools = 0
         var failed = false
-        var runningName = ""
+        var finished = 0
+        var activePart = null
+        var lastIdx = parts.length - 1
         for (var i = 0; i < ids.length; i++) {
             var p = parts[ids[i]]
-            if (p.kind === "tool") {
-                cmds++
-                if (runningName.length === 0 && toolRunning(p))
-                    runningName = p.name || qsTr("command")
-                if (p.status === "failed") failed = true
-            } else {
-                thoughts++
+            if (p.kind === "reasoning") {
+                // A reasoning part is still streaming only when it is the
+                // message's last part and the message is live.
+                if (message.live && ids[i] === lastIdx) {
+                    if (activePart === null) activePart = p
+                } else {
+                    thoughts++
+                    finished++
+                }
+                continue
             }
+            // Tool part.
+            var name = (p.name || "").toLowerCase()
+            if (p.status === "failed") failed = true
+            if (toolRunning(p)) {
+                if (activePart === null) activePart = p
+                continue
+            }
+            finished++
+            if (name === "shell") cmds++
+            else if (name === "edit" || name === "write" || name === "patch") edits++
+            else if (name === "read") reads++
+            else tools++
         }
-        var text = runningName.length > 0
-                ? qsTr("running: %1").arg(runningName)
-                : qsTr("%n command", "", cmds)
-                  + "  ·  " + qsTr("%n thought", "", thoughts)
+        var expanded = page.groupExpanded[message.id + ":" + start] === true
+        var label = finished > 0
+                ? activityLabel(cmds, edits, thoughts, reads, tools)
+                : (activePart !== null ? busyLabel(activePart) : "")
         rows.push({ rowType: "summary", rowIdx: -1, rowPart: {},
-                    rowText: text, rowStart: start,
-                    rowRunning: runningName.length > 0, rowFailed: failed })
-        if (page.groupExpanded[message.id + ":" + start] === true) {
-            for (var j = 0; j < ids.length; j++) rows.push(mk(ids[j]))
+                    rowText: label, rowStart: start,
+                    rowRunning: activePart !== null && !expanded,
+                    rowFailed: failed })
+        if (expanded) {
+            for (var j = 0; j < ids.length; j++) {
+                var m = parts[ids[j]]
+                rows.push({ rowType: m.kind, rowIdx: ids[j], rowPart: m,
+                            rowText: "", rowStart: -1,
+                            rowRunning: false, rowFailed: false })
+            }
         }
     }
 
-    /// Flat render rows for one message. Consecutive tool/reasoning parts
-    /// form one activity run — and the run STAYS OPEN across text parts:
-    /// models emit short bridging sentences between tool calls, and those
-    /// must not fragment the group (the CLI shows one "N commands" block
-    /// per execution, prose next to it). A run ends only at a notice part
-    /// (agent/model switch) or the message end; its summary sits at the
-    /// first member's position, the interleaved texts keep their own
-    /// document order. Pure function — its result is pushed into the
-    /// delegate's row ListModel by `syncRows`, which diffs it against the
-    /// previous rows so streaming text updates become in-place `set()`
-    /// calls instead of destroying every delegate.
+    /// Flat render rows for one message, grouped as in the opencode TUI:
+    /// every contiguous run of tool/reasoning parts becomes one activity
+    /// group; text, notice and unknown parts break the run and render in
+    /// place. (The TUI's `partPath` gives text an empty grouping path, so a
+    /// bridging sentence between two tool calls starts a new group — the
+    /// old "run stays open across text" behaviour did not match it.) Pure
+    /// function — its result is pushed into the delegate's row ListModel by
+    /// `syncRows`, which diffs it against the previous rows so streaming
+    /// text updates become in-place `set()` calls instead of destroying
+    /// every delegate.
     function partRows(message) {
         var parts = message.parts || []
-        // Pass 1: assign every tool/reasoning part to a run. Only notices
-        // close the current run; text (real or empty) never does.
-        var runOf = []
-        var runs = []
-        var cur = null
-        for (var i = 0; i < parts.length; i++) {
+        var rows = []
+        var i = 0
+        while (i < parts.length) {
             var p = parts[i]
             if (p.kind === "tool" || p.kind === "reasoning") {
-                if (cur === null) {
-                    cur = { start: i, ids: [] }
-                    runs.push(cur)
+                // Contiguous run of tool/reasoning parts: one activity group.
+                var start = i
+                var ids = []
+                while (i < parts.length
+                       && (parts[i].kind === "tool" || parts[i].kind === "reasoning")) {
+                    ids.push(i)
+                    i++
                 }
-                cur.ids.push(i)
-                runOf[i] = runs.length - 1
+                emitActivity(rows, message, parts, ids, start)
             } else if (p.kind === "notice") {
-                cur = null
-                runOf[i] = -1
-            } else {
-                var raw0 = p.text !== undefined ? p.text : (p.raw || "")
-                // Empty/whitespace text parts (a step that streamed no
-                // real answer) render nothing at all.
-                runOf[i] = (p.kind === "text" && raw0.trim().length === 0) ? -2 : -1
-            }
-        }
-        // Pass 2: document order. The summary opens a run at its first
-        // member; texts inside the run's span render where they belong.
-        var rows = []
-        for (var j = 0; j < parts.length; j++) {
-            var q = parts[j]
-            var rid = runOf[j]
-            if (rid >= 0) {
-                if (runs[rid].ids[0] === j) emitRun(rows, message, parts, runs[rid].ids)
-                continue
-            }
-            if (rid === -2) continue
-            if (q.kind === "notice") {
                 // System marker (agent/model switch, injected input): verbatim
                 // plain text — no markdown, no code/table splitting.
-                rows.push({ rowType: "notice", rowIdx: j, rowPart: {},
-                            rowText: q.text || "", rowStart: -1,
+                rows.push({ rowType: "notice", rowIdx: i, rowPart: {},
+                            rowText: p.text || "", rowStart: -1,
                             rowRunning: false, rowFailed: false })
-                continue
-            }
-            // Text-ish parts split into prose/code segments; code
-            // segments render as horizontally scrollable rows.
-            var raw = q.text !== undefined ? q.text : (q.raw || "")
-            var segs = MD.mdSegments(raw)
-            for (var s = 0; s < segs.length; s++) {
-                rows.push({ rowType: segs[s].type, rowIdx: j, rowPart: {},
-                            rowText: segs[s].text, rowStart: -1,
-                            rowRunning: false, rowFailed: false })
+                i++
+            } else {
+                // Text (or an unknown kind, whose `raw` text we extract):
+                // split into prose/code segments; code segments render as
+                // horizontally scrollable rows. Empty/whitespace text parts
+                // (a step that streamed no real answer) render nothing.
+                var raw = p.text !== undefined ? p.text : (p.raw || "")
+                if (raw.trim().length > 0) {
+                    var segs = MD.mdSegments(raw)
+                    for (var s = 0; s < segs.length; s++) {
+                        rows.push({ rowType: segs[s].type, rowIdx: i, rowPart: {},
+                                    rowText: segs[s].text, rowStart: -1,
+                                    rowRunning: false, rowFailed: false })
+                    }
+                }
+                i++
             }
         }
         return rows
@@ -1141,11 +1166,12 @@ Page {
                                 HorizontalScrollDecorator { flickable: tableFlick }
                             }
 
-                            // Compacted group: two or more consecutive tool
+                            // Activity group: two or more consecutive tool
                             // calls / reasoning parts as ONE row — spinner
                             // while anything runs, red/green dot when done,
-                            // "N commands · M thoughts" otherwise. Tap
-                            // expands the member rows below it.
+                            // the TUI-style count ("2 commands, 1 read,
+                            // 3 thoughts") otherwise. Tap expands the member
+                            // rows below it.
                             Item {
                                 width: parent.width
                                 height: Math.max(sumSlot.height, sumLabel.implicitHeight)
