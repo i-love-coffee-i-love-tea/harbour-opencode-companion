@@ -196,6 +196,10 @@ pub struct Shared {
     /// Bumped whenever a session is opened or closed (the worker's
     /// `open_session_into` / `close_current`); QML watches it to navigate.
     pub open_version: u64,
+    /// True while the opened session's history is still being fetched (the
+    /// feed is published empty first, then repopulated). QML shows a loading
+    /// indicator so a long history does not look like an empty chat.
+    pub history_loading: bool,
 }
 
 /// The QObject exposed to QML as the `bridge` context property.
@@ -373,6 +377,7 @@ pub struct AppBridge {
             "vcsVersion": guard.vcs_version,
             "vcsDiffVersion": guard.vcs_diff_version,
             "openVersion": guard.open_version,
+            "historyLoading": guard.history_loading,
         });
         QString::from(json.to_string().as_str())
     }),

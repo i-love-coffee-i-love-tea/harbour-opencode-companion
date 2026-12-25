@@ -21,6 +21,10 @@ Page {
     /// true the poll does not re-send `open_session`; it clears once the
     /// worker's `current` matches this page's `sessionId`.
     property bool reopenPending: false
+    /// The worker is fetching this session's history (a long transcript
+    /// takes a while). True only while the worker's current session is this
+    /// page's; drives the centred loading indicator below.
+    property bool historyLoading: false
 
     /// Re-assert this page's session on the worker. Called when the page
     /// becomes active and from the poll whenever the worker's current
@@ -1465,6 +1469,34 @@ Page {
         onMovementEnded: page.stickToBottom = listView.atYEnd
     }
 
+    // ---- history loading indicator ----------------------------------------
+    //
+    // A long session's history takes a while to fetch; the worker publishes
+    // an empty feed first and flags `historyLoading` until the transcript
+    // lands. Show a centred spinner over the (empty) list so the chat does
+    // not look blank while it loads. Offset up by half the composer so it
+    // sits in the middle of the visible list area, not behind the composer.
+    Column {
+        anchors.centerIn: parent
+        anchors.verticalCenterOffset: -composer.height / 2
+        spacing: Theme.paddingSmall
+        visible: page.historyLoading
+        z: 50
+
+        BusyIndicator {
+            anchors.horizontalCenter: parent.horizontalCenter
+            running: page.historyLoading
+            size: BusyIndicatorSize.small
+        }
+
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Loading conversation…")
+            color: Theme.secondaryColor
+            font.pixelSize: Theme.fontSizeSmall
+        }
+    }
+
     // ---- composer ----------------------------------------------------------
 
     Rectangle {
@@ -2254,6 +2286,10 @@ Page {
                 return
             }
             page.currentTitle = s.currentTitle || ""
+            // Loading indicator only while the worker is fetching THIS
+            // page's history (never another session's, never once it landed).
+            page.historyLoading = s.historyLoading === true
+                                  && s.current === page.sessionId
             // Keep this page's session asserted on the worker. While the
             // worker's current differs (open_session in flight, or another
             // chat took over while this page was covered), re-assert at

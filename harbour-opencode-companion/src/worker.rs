@@ -810,6 +810,10 @@ impl State {
         set(shared, |s| {
             s.current = id.clone();
             s.open_version += 1;
+            // The history fetch below can take a while on a long session;
+            // flag it so the chat shows a loading indicator instead of an
+            // empty transcript.
+            s.history_loading = true;
         });
         // Publish the now-empty feed right away. The chat page gates its
         // render on `current === sessionId`; without this bump the previous
@@ -817,7 +821,10 @@ impl State {
         // the new page's first poll — the "tapped one session, saw the
         // previous one" bug.
         self.publish_feed(shared);
-        let Some(client) = self.client.clone() else { return };
+        let Some(client) = self.client.clone() else {
+            set(shared, |s| s.history_loading = false);
+            return;
+        };
         match client.messages(&id).await {
             Ok(messages) => self.feed.load_history(&messages),
             Err(e) => {
@@ -825,6 +832,10 @@ impl State {
                 self.feed.feed.note = Some(format!("history failed: {e}"));
             }
         }
+        // History is in the feed: clear the loading flag and publish it in
+        // the same step so the spinner and the transcript appear together.
+        set(shared, |s| s.history_loading = false);
+        self.publish_feed(shared);
         // Pending dialogs block the agent — fetch them together with
         // the history so the chat opens with any dialog already up.
         self.refresh_dialogs(shared).await;
@@ -843,6 +854,7 @@ impl State {
             s.current_title.clear();
             s.busy = false;
             s.open_version += 1;
+            s.history_loading = false;
         });
         // Publish the empty feed (valid JSON + version bump) instead of an
         // empty string — QML parses it cleanly instead of logging a parse
