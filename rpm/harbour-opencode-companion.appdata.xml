@@ -58,6 +58,30 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.2" date="2026-12-25">
+      <description>
+        <p>Session search, backgrounding running shells, TUI-style chat grouping, and chat reliability fixes.</p>
+        <ul>
+          <li>Search the session list by title, directory or model.</li>
+          <li>Send the session's running shell commands to the background.</li>
+          <li>Chat activity groups like the opencode TUI, with per-kind counts,
+            and assistant turns folded into one box per turn.</li>
+          <li>Compaction summaries show up in the chat as a context summary.</li>
+          <li>A loading indicator while a long session history is fetched.</li>
+          <li>Opening a session no longer briefly shows the previous one,
+            and no longer flickers between loading and content.</li>
+          <li>Tool rows show the file or command they act on.</li>
+          <li>Expanding long reasoning or tool output loads the full text
+            from the server.</li>
+          <li>Long chats scroll as fast as short ones.</li>
+          <li>Translations load again, with correct plural forms; English
+            now has a catalogue of its own.</li>
+          <li>Switching to an unavailable model reports why instead of failing silently.</li>
+          <li>The session list loads reliably; chat scrolling is smooth again.</li>
+          <li>Faster streaming updates and a lighter session list.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-23">
       <description>
         <p>Translation support with a full German catalogue, and UI polish.</p>
