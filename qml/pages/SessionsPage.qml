@@ -210,9 +210,11 @@ Page {
                 onClicked: page.openNewSession()
             }
             MenuItem {
-                text: qsTr("Search")
-                checkable: true
-                checked: page.searchVisible
+                // Silica's MenuItem is a Label and has no checkable/checked
+                // properties in this Qt 5.6 build — assigning them made the
+                // page fail to load. Signal the toggle state with a check
+                // prefix instead.
+                text: (page.searchVisible ? "✓ " : "") + qsTr("Search")
                 onClicked: {
                     page.searchVisible = !page.searchVisible
                     if (!page.searchVisible) {
