@@ -293,15 +293,16 @@ fn main() {
     install_qt_file_logger();
     install_translations();
 
-    // Auto-connect only after QApplication exists. The worker resolves an empty
-    // settings password through Sailfish Secret Store before connecting.
+    // Auto-connect only after QApplication exists. There is no password in
+    // the settings file: the worker always resolves it from Sailfish Secret
+    // Store before connecting (an empty password means "load from the store").
     let settings = opencode_client::Settings::load();
     if settings.is_configured() {
         log::info!("auto-connecting to {}", settings.server_url);
         bridge_pinned.borrow().connect(
             &settings.server_url,
             &settings.username,
-            &settings.password,
+            "",
         );
     }
 

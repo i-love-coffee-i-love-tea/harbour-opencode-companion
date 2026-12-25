@@ -222,7 +222,6 @@ impl State {
                 // when the stored value actually differs — and the previous
                 // secret is restored if writing the new one fails, so a
                 // secret-service hiccup cannot lose the only credential.
-                let mut secret_saved = true;
                 match crate::load_secret() {
                     Ok(stored) if stored == password => {}
                     Ok(stored) => {
@@ -232,23 +231,19 @@ impl State {
                             if let Err(e2) = crate::store_secret(&stored) {
                                 log::warn!("could not restore previous Secret Store password: {e2}");
                             }
-                            secret_saved = false;
                         }
                     }
                     Err(_) => {
                         if let Err(e) = crate::store_secret(&password) {
                             log::warn!("could not store OpenCode password in Secret Store: {e}");
-                            secret_saved = false;
+                        } else {
+                            log::info!("OpenCode password is in the Sailfish Secret Store");
                         }
                     }
-                }
-                if secret_saved {
-                    log::info!("OpenCode password is in the Sailfish Secret Store");
                 }
                 let settings = Settings {
                     server_url: url,
                     username,
-                    password: if secret_saved { String::new() } else { password },
                 };
                 if let Err(e) = settings.save() {
                     log::warn!("settings not saved: {e}");

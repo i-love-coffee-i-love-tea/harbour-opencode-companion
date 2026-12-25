@@ -1,7 +1,7 @@
 //! Connection settings: where the opencode server lives and how to auth.
 //!
-//! Stored as JSON in the app's config directory with `0600` permissions —
-//! the password is the only secret here, and it never reaches the logs.
+//! Stored as JSON in the app's config directory with `0600` permissions;
+//! holds the server address and username, never the password.
 //! The path includes the Sailjail organization directory.
 //! `OPENCODE_SETTINGS_PATH` overrides the location for tests and embeddings.
 
@@ -21,9 +21,6 @@ pub struct Settings {
     /// Basic-auth username. The opencode server fixes it to `opencode`.
     #[serde(default = "default_username")]
     pub username: String,
-    /// Basic-auth password (the one `opencode serve` prints at startup).
-    #[serde(default)]
-    pub password: String,
 }
 
 fn default_username() -> String {
@@ -35,7 +32,6 @@ impl Default for Settings {
         Self {
             server_url: String::new(),
             username: default_username(),
-            password: String::new(),
         }
     }
 }
@@ -133,7 +129,6 @@ mod tests {
         let s = Settings {
             server_url: "http://host:1".into(),
             username: "opencode".into(),
-            password: "secret".into(),
         };
         s.save().unwrap();
         let loaded = Settings::load();
@@ -166,7 +161,6 @@ mod tests {
         let original = Settings {
             server_url: "http://some-host:1234".into(),
             username: "opencode".into(),
-            password: "some-secret".into(),
         };
         assert_eq!(Settings::load(), Settings::default(), "absent file");
         original.save().unwrap();
