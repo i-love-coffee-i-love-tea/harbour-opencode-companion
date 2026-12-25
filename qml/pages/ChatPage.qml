@@ -21,10 +21,35 @@ Page {
     /// true the poll does not re-send `open_session`; it clears once the
     /// worker's `current` matches this page's `sessionId`.
     property bool reopenPending: false
+    /// The sessionId for which `open_session` was last sent from
+    /// onCompleted/onSessionIdChanged. Pushing a page with `{sessionId: id}`
+    /// fires BOTH handlers for the same initial id, so without this guard the
+    /// worker opens (and re-fetches the history of) the session twice — the
+    /// loading indicator flashing loading → content → loading → content.
+    property string openedSessionId: ""
+    /// message.id -> {key, rows} memoization of `partRows` for committed
+    /// (immutable) messages — the flick-scroll fast path. Cleared on session
+    /// switch and on full transcript rebuilds.
+    property var rowsCache: ({})
     /// The worker is fetching this session's history (a long transcript
     /// takes a while). True only while the worker's current session is this
     /// page's; drives the centred loading indicator below.
     property bool historyLoading: false
+
+    /// Send `open_session` for the current sessionId, at most once per
+    /// session. Shared by Component.onCompleted and onSessionIdChanged, both
+    /// of which fire for the initial sessionId when the page is pushed with
+    /// `{sessionId: id}`.
+    function openSessionIfNeeded() {
+        if (sessionId.length === 0) return
+        if (sessionId === page.openedSessionId) return
+        page.openedSessionId = sessionId
+        page.reopenPending = true
+        page.rowsCache = ({})
+        page.partTexts = ({})
+        page.partTextRequested = ({})
+        bridge.open_session(sessionId)
+    }
 
     /// Re-assert this page's session on the worker. Called when the page
     /// becomes active and from the poll whenever the worker's current
@@ -122,6 +147,45 @@ Page {
     /// Expanded state of compacted activity groups (consecutive
     /// tool/reasoning runs), keyed "messageId:startIndex".
     property var groupExpanded: ({})
+    /// Full texts of truncated parts (reasoning blocks, tool outputs)
+    /// fetched from the server on expand, keyed "messageId#partIndex".
+    /// In-place updates — `partTextTick` gives the rows a change signal.
+    property var partTexts: ({})
+    /// Keys whose fetch has been sent (cleared when the answer lands).
+    property var partTextRequested: ({})
+    /// Mirror of the bridge's `partTextVersion`.
+    property int partTextVersion: 0
+    /// When the (multi-MB) feed JSON was last parsed — throttles refresh of
+    /// huge feeds during streaming (see the poll).
+    property real lastFeedParse: 0
+    /// Bumped on every merged part text so bindings that read `partTexts`
+    /// re-evaluate (JS-object mutation alone would not notify them).
+    property int partTextTick: 0
+
+    /// Text of part `idx` of `mid`: the fetched full text when available,
+    /// otherwise the feed's (possibly truncated) `fallback`.
+    function partText(mid, idx, fallback) {
+        if (page.partTextTick < 0) return ""   // dependency sink
+        var v = page.partTexts[mid + "#" + idx]
+        return v !== undefined ? v : fallback
+    }
+
+    /// Fetch the server-side full text of a truncated part — once per key,
+    /// and only when the feed actually flagged it truncated.
+    function requestPartText(mid, idx, truncated) {
+        if (truncated !== true) return
+        var k = mid + "#" + idx
+        if (page.partTextRequested[k]) return
+        page.partTextRequested[k] = true
+        bridge.fetch_part_text(mid, idx)
+    }
+
+    /// True while a fetched text was asked for but has not arrived.
+    function partTextLoading(mid, idx) {
+        if (page.partTextTick < 0) return false   // dependency sink
+        var k = mid + "#" + idx
+        return page.partTextRequested[k] === true && page.partTexts[k] === undefined
+    }
     /// Bumped whenever the ROW STRUCTURE of any message can change
     /// (group expand/collapse adds/removes member rows). Every message
     /// delegate mirrors it in `rv` and re-syncs its row model — the
@@ -162,6 +226,15 @@ Page {
                || (t.status === "pending" && page.feed.busy)
     }
 
+    /// Tools `POST …/background` can actually move: running shell-style
+    /// jobs. Thinking or a non-shell tool must not offer the action — the
+    /// endpoint would only no-op on them.
+    function backgroundable(t) {
+        if (!t || t.kind !== "tool") return false
+        var n = (t.name || "").toLowerCase()
+        return n === "shell" || n === "bash" || n === "exec" || n === "execute"
+    }
+
     /// Activity-group label, as in the opencode TUI's `activitySummary`:
     /// finished work counted by kind — "2 commands, 1 edit, 3 thoughts,
     /// 4 reads". Running items are not counted; they drive the spinner and
@@ -190,9 +263,10 @@ Page {
     }
 
     /// Emit one activity run — a contiguous run of tool/reasoning parts —
-    /// as render rows, grouped as in the opencode TUI. A lone part renders
-    /// as its own row; two or more compact into ONE summary row whose label
-    /// counts the finished work by kind ("2 commands, 1 read, 3 thoughts").
+    /// as render rows, grouped as in the opencode TUI. Every run compact
+    /// into ONE summary row (TUI `ActivityGroup`: even a lone tool renders
+    /// as "+ 1 command", not as its own line) whose label counts the
+    /// finished work by kind ("2 commands, 1 read, 3 thoughts").
     /// The summary carries a spinner while anything in the run is still
     /// running (and the group is collapsed), a red/green dot once done.
     /// Member rows appear only while the group is expanded.
@@ -207,13 +281,6 @@ Page {
     /// which resolve fine where null would not.
     function emitActivity(rows, message, parts, ids, start) {
         if (ids.length === 0) return
-        if (ids.length === 1) {
-            var solo = parts[ids[0]]
-            rows.push({ rowType: solo.kind, rowIdx: ids[0], rowPart: solo,
-                        rowText: "", rowStart: -1,
-                        rowRunning: false, rowFailed: false })
-            return
-        }
         var cmds = 0
         var edits = 0
         var thoughts = 0
@@ -222,7 +289,13 @@ Page {
         var failed = false
         var finished = 0
         var activePart = null
-        var lastIdx = parts.length - 1
+        var shellActive = false
+        // Last VISIBLE part: invisible fillers at the end must not hide the
+        // fact that this reasoning part is the live, still-streaming one.
+        var lastIdx = -1
+        for (var k = parts.length - 1; k >= 0; k--) {
+            if (partVisible(parts[k])) { lastIdx = k; break }
+        }
         for (var i = 0; i < ids.length; i++) {
             var p = parts[ids[i]]
             if (p.kind === "reasoning") {
@@ -241,6 +314,7 @@ Page {
             if (p.status === "failed") failed = true
             if (toolRunning(p)) {
                 if (activePart === null) activePart = p
+                if (backgroundable(p)) shellActive = true
                 continue
             }
             finished++
@@ -250,47 +324,110 @@ Page {
             else tools++
         }
         var expanded = page.groupExpanded[message.id + ":" + start] === true
-        var label = finished > 0
-                ? activityLabel(cmds, edits, thoughts, reads, tools)
-                : (activePart !== null ? busyLabel(activePart) : "")
+        // While something in the run is still working, lead with its busy
+        // status (TUI shows the live action, not just completed counts) and
+        // append what is already done. Once idle, show only the counts.
+        var running = activePart !== null
+        var doneText = finished > 0
+                ? activityLabel(cmds, edits, thoughts, reads, tools) : ""
+        var label = running
+                ? (doneText.length > 0
+                   ? busyLabel(activePart) + "  ·  " + doneText
+                   : busyLabel(activePart))
+                : doneText
         rows.push({ rowType: "summary", rowIdx: -1, rowPart: {},
                     rowText: label, rowStart: start,
-                    rowRunning: activePart !== null && !expanded,
-                    rowFailed: failed })
+                    rowRunning: running && !expanded,
+                    rowFailed: failed, rowShell: shellActive })
         if (expanded) {
             for (var j = 0; j < ids.length; j++) {
                 var m = parts[ids[j]]
                 rows.push({ rowType: m.kind, rowIdx: ids[j], rowPart: m,
                             rowText: "", rowStart: -1,
-                            rowRunning: false, rowFailed: false })
+                            rowRunning: false, rowFailed: false,
+                            rowShell: false })
             }
         }
     }
 
     /// Flat render rows for one message, grouped as in the opencode TUI:
-    /// every contiguous run of tool/reasoning parts becomes one activity
-    /// group; text, notice and unknown parts break the run and render in
-    /// place. (The TUI's `partPath` gives text an empty grouping path, so a
-    /// bridging sentence between two tool calls starts a new group — the
-    /// old "run stays open across text" behaviour did not match it.) Pure
+    /// every contiguous run of visible tool/reasoning parts becomes one
+    /// activity group; visible text, notice and unknown parts break the run
+    /// and render in place. (The TUI's `partPath` gives text an empty
+    /// grouping path, so a bridging sentence between two tool calls starts a
+    /// new group — while whitespace-only text parts are invisible fillers
+    /// that break nothing, see `partVisible`.) Pure
     /// function — its result is pushed into the delegate's row ListModel by
     /// `syncRows`, which diffs it against the previous rows so streaming
     /// text updates become in-place `set()` calls instead of destroying
     /// every delegate.
     function partRows(message) {
+        // Committed messages are immutable (applyMessages only ever updates
+        // live ones), so their rows are memoized: a long transcript flicked
+        // through pays the markdown splitting ONCE per message, not once per
+        // delegate creation. Live messages bypass the cache. Keyed by
+        // content shape; any group toggle bumps rowsVersion and re-keys
+        // everything once (expansion changes the row list).
+        var live = message.live === true
+        var key = live ? "" : rowsCacheKey(message)
+        if (!live) {
+            var hit = page.rowsCache[message.id]
+            if (hit && hit.key === key) return hit.rows
+        }
+        var rows = computeRows(message)
+        if (!live) page.rowsCache[message.id] = { key: key, rows: rows }
+        return rows
+    }
+
+    /// Cache key for a committed message's rows: part count + total text
+    /// length + the global rows version (group toggles change structure).
+    function rowsCacheKey(message) {
+        var parts = message.parts || []
+        var len = 0
+        for (var i = 0; i < parts.length; i++) {
+            var p = parts[i]
+            len += ((p.text !== undefined ? p.text : (p.raw || "")) + "").length
+        }
+        return page.rowsVersion + ":" + parts.length + ":" + len
+    }
+
+    /// TUI visibility rule (`rows.ts`: a part with no visible text is never
+    /// projected into the timeline): whitespace-only text parts and thoughts
+    /// that are empty or pure `[REDACTED]` markers do not exist for the UI.
+    /// The server emits empty bridging text parts between most steps — as
+    /// invisible fillers they neither render nor end an activity run, which
+    /// is what keeps a long tool sequence in ONE group instead of a wall of
+    /// "1 thought, 1 read" boxes.
+    function partVisible(p) {
+        if (p.kind === "text") return ((p.text || "") + "").trim().length > 0
+        if (p.kind === "reasoning") {
+            return ((p.text || "") + "").replace(/\[REDACTED\]/g, "").trim().length > 0
+        }
+        return true
+    }
+
+    function computeRows(message) {
         var parts = message.parts || []
         var rows = []
         var i = 0
         while (i < parts.length) {
             var p = parts[i]
+            if (!partVisible(p)) {
+                i++
+                continue
+            }
             if (p.kind === "tool" || p.kind === "reasoning") {
-                // Contiguous run of tool/reasoning parts: one activity group.
+                // Contiguous run of visible tool/reasoning parts: one
+                // activity group. Invisible fillers inside the run are
+                // skipped without breaking it (see `partVisible`).
                 var start = i
                 var ids = []
-                while (i < parts.length
-                       && (parts[i].kind === "tool" || parts[i].kind === "reasoning")) {
-                    ids.push(i)
-                    i++
+                while (i < parts.length) {
+                    if (!partVisible(parts[i])) i++
+                    else if (parts[i].kind === "tool" || parts[i].kind === "reasoning") {
+                        ids.push(i)
+                        i++
+                    } else break
                 }
                 emitActivity(rows, message, parts, ids, start)
             } else if (p.kind === "notice") {
@@ -298,7 +435,8 @@ Page {
                 // plain text — no markdown, no code/table splitting.
                 rows.push({ rowType: "notice", rowIdx: i, rowPart: {},
                             rowText: p.text || "", rowStart: -1,
-                            rowRunning: false, rowFailed: false })
+                            rowRunning: false, rowFailed: false,
+                            rowShell: false })
                 i++
             } else {
                 // Text (or an unknown kind, whose `raw` text we extract):
@@ -311,7 +449,8 @@ Page {
                     for (var s = 0; s < segs.length; s++) {
                         rows.push({ rowType: segs[s].type, rowIdx: i, rowPart: {},
                                     rowText: segs[s].text, rowStart: -1,
-                                    rowRunning: false, rowFailed: false })
+                                    rowRunning: false, rowFailed: false,
+                                    rowShell: false })
                     }
                 }
                 i++
@@ -335,19 +474,45 @@ Page {
     /// recreation), surplus rows are removed, new rows appended. Called
     /// on message change, delegate creation, and group toggles (`rv`).
     function syncRows(model, message) {
+        var t0 = Date.now()
         var rows = partRows(message)
         var n = rows.length
         var m = model.count
         var i = 0
-        while (i < n && i < m && rowKey(model.get(i)) === rowKey(rows[i])) {
+        while (i < n && i < m) {
             var oldR = model.get(i)
-            if (JSON.stringify(oldR) !== JSON.stringify(rows[i])) {
-                model.set(i, rows[i])
-            }
+            if (rowKey(oldR) !== rowKey(rows[i])) break
+            if (!rowEqual(oldR, rows[i])) model.set(i, rows[i])
             i++
         }
         while (model.count > i) model.remove(model.count - 1)
         for (; i < n; i++) model.append(rows[i])
+    }
+
+    /// Field-wise row equality — replaces two JSON.stringify calls per row
+    /// (serializing multi-KB markdown text just to compare it is the single
+    /// most expensive thing the old diff did). String compares short-circuit
+    /// on length, so unchanged streamed text is nearly free.
+    function rowEqual(a, b) {
+        if (a.rowType !== b.rowType) return false
+        if (a.rowIdx !== b.rowIdx) return false
+        if (a.rowStart !== b.rowStart) return false
+        if ((a.rowText || "") !== (b.rowText || "")) return false
+        if ((a.rowRunning === true) !== (b.rowRunning === true)) return false
+        if ((a.rowFailed === true) !== (b.rowFailed === true)) return false
+        if ((a.rowShell === true) !== (b.rowShell === true)) return false
+        var pa = a.rowPart
+        var pb = b.rowPart
+        if (pa === pb) return true
+        if (!pa || !pb) return false
+        if ((pa.kind || "") !== (pb.kind || "")) return false
+        if ((pa.name || "") !== (pb.name || "")) return false
+        if ((pa.status || "") !== (pb.status || "")) return false
+        if ((pa.text || "") !== (pb.text || "")) return false
+        if ((pa.input || "") !== (pb.input || "")) return false
+        if ((pa.output || "") !== (pb.output || "")) return false
+        if ((pa.diff || "") !== (pb.diff || "")) return false
+        return true
     }
 
     // Message history model — updated in place by `applyMessages`.
@@ -355,19 +520,9 @@ Page {
         id: msgModel
     }
 
-    Component.onCompleted: {
-        if (sessionId.length > 0) {
-            page.reopenPending = true
-            bridge.open_session(sessionId)
-        }
-    }
+    Component.onCompleted: page.openSessionIfNeeded()
 
-    onSessionIdChanged: {
-        if (sessionId.length > 0) {
-            page.reopenPending = true
-            bridge.open_session(sessionId)
-        }
-    }
+    onSessionIdChanged: page.openSessionIfNeeded()
 
     // Coming back from the cover / a backgrounded state: the SSE stream may
     // have died while the app was suspended, so pull the pending dialogs
@@ -536,55 +691,171 @@ Page {
     // ListModel instead is updated in place: unchanged history messages are
     // skipped (immutable once committed), only live/changed messages are
     // `set()`, appends append, and a structural change rebuilds.
+    //
+    // Reading a role back out of a ListModel crosses the C++ boundary per
+    // call, which is measurable at 500+ messages — so the ids live in a JS
+    // mirror (`msgIds`) and everything below `committedCount` (committed =
+    // immutable) is skipped without touching the model at all.
 
-    function applyMessages(newMsgs) {
-        var n = newMsgs.length
-        var m = msgModel.count
+    /// JS mirror of the model's message ids, kept in sync by every
+    /// mutation path of `applyMessages`.
+    property var msgIds: []
+    /// Index of the first message that can still be live; the model only
+    /// ever holds live messages at or above this index.
+    property int committedCount: 0
+
+    /// True once this page renders at least one message — the big-feed
+    /// parse gates use it to let the first feed of a freshly opened session
+    /// through without the idle throttle (the loading spinner is already
+    /// gone by then, so every skipped tick shows a blank chat).
+    function feedHasContent() {
+        return page.rawMsgs.length > 0
+    }
+
+    /// Raw (unfolded) messages of the last applied publish. The display
+    /// fold is recomputed from these on every apply.
+    property var rawMsgs: []
+
+    /// Build the TUI's display list (`reduceSessionRows`): an assistant
+    /// message never projects its own header — its parts join ONE flat
+    /// timeline that runs across message boundaries until the next
+    /// user/system message. So consecutive assistant messages of a turn
+    /// fold into a single display message whose `parts` are the raw parts
+    /// in order. Every folded part is tagged with its origin (`_mid`, `_i`)
+    /// so expand-fetches and the part-text cache still address the real
+    /// server-side message, not the fold.
+    function foldMessages(raw) {
+        var out = []
+        var disp = []          // raw index -> display index
+        var cur = null
+        for (var i = 0; i < raw.length; i++) {
+            var m = raw[i]
+            if (m.role === "assistant") {
+                if (cur === null) {
+                    cur = { id: m.id, role: "assistant",
+                            model: m.model || "", created: m.created || 0,
+                            tps: m.tps || 0, live: false, parts: [] }
+                    out.push(cur)
+                }
+                var p = m.parts || []
+                for (var j = 0; j < p.length; j++) {
+                    p[j]._mid = m.id
+                    p[j]._i = j
+                    cur.parts.push(p[j])
+                }
+                if (m.live === true) cur.live = true
+                if ((m.tps || 0) > 0) cur.tps = m.tps
+            } else {
+                cur = null
+                out.push(m)
+            }
+            disp.push(out.length - 1)
+        }
+        return { display: out, disp: disp }
+    }
+
+    /// Raw coordinates of a row's part: folded parts carry their origin
+    /// tags; unfolded (user/system passthrough) rows are their own origin.
+    function rawMid(message, part) {
+        return (part && part._mid !== undefined) ? part._mid : message.id
+    }
+
+    function rawIdx(message, rowIdx, part) {
+        return (part && part._i !== undefined) ? part._i : rowIdx
+    }
+
+    /// Index of the first live raw message; everything before it is
+    /// committed (immutable apart from the tps stamp, which arrives by
+    /// delta). When no message is live the whole list is committed.
+    function firstLive(raw) {
+        var c = 0
+        while (c < raw.length && raw[c].live !== true) c++
+        return c
+    }
+
+    function applyMessages(newMsgs, deltaIdx) {
+        var fold = foldMessages(newMsgs)
+        var d = fold.display
+        var disp = fold.disp
+        var n = d.length
+        var ids = page.msgIds
+        var m = ids.length
         var i
+
+        // Display list unchanged (same group ids): refresh only the groups
+        // this publish touched — the delta entries plus the live tail (raw
+        // messages at or after the first live one). History below that is
+        // immutable apart from the tps stamp, which also arrives named in
+        // the delta. Fold groups make up the bulk of the map, so the
+        // touched set is typically ONE group (the streaming turn).
         if (n === m) {
-            var structural = false
+            var same = true
             for (i = 0; i < n; i++) {
-                if (msgModel.get(i).msg.id !== newMsgs[i].id) {
-                    structural = true
+                if (ids[i] !== d[i].id) {
+                    same = false
                     break
                 }
             }
-            if (!structural) {
-                for (i = 0; i < n; i++) {
-                    var oldM = msgModel.get(i).msg
-                    var newM = newMsgs[i]
-                    // Same id: only a live message (or one that just
-                    // committed) can differ — history is immutable, except
-                    // that the generation speed (tps) is stamped onto the
-                    // last message right after its turn goes idle.
-                    if (oldM.live !== newM.live || newM.live
-                        || (oldM.tps || 0) !== (newM.tps || 0)) {
-                        if (JSON.stringify(oldM) !== JSON.stringify(newM)) {
-                            msgModel.set(i, { msg: newM })
-                        }
+            if (same) {
+                var touched = ({})
+                if (deltaIdx) {
+                    for (var k = 0; k < deltaIdx.length; k++) {
+                        if (deltaIdx[k] < disp.length)
+                            touched[disp[deltaIdx[k]]] = true
                     }
                 }
+                for (i = page.committedCount; i < newMsgs.length; i++)
+                    touched[disp[i]] = true
+                for (var key in touched) {
+                    // Object keys are strings; the model wants a numeric index.
+                    var di = parseInt(key, 10)
+                    if (JSON.stringify(msgModel.get(di).msg)
+                        !== JSON.stringify(d[di]))
+                        msgModel.set(di, { msg: d[di] })
+                }
+                page.committedCount = firstLive(newMsgs)
+                page.rawMsgs = newMsgs
                 return
             }
         }
-        // Pure append (the agent produced a new message): keep the existing
-        // delegates and add the tail.
+        // Display prefix unchanged, whole new groups appended (a message
+        // opened a new turn — e.g. the user's own): keep the existing
+        // delegates and add the tail. The previous tail group closed in
+        // the same publish (its live message committed), so refresh it.
         if (n > m) {
             var prefixOk = true
             for (i = 0; i < m; i++) {
-                if (msgModel.get(i).msg.id !== newMsgs[i].id) {
+                if (ids[i] !== d[i].id) {
                     prefixOk = false
                     break
                 }
             }
             if (prefixOk) {
-                for (i = m; i < n; i++) msgModel.append({ msg: newMsgs[i] })
+                if (m > 0)
+                    msgModel.set(m - 1, { msg: d[m - 1] })
+                for (i = m; i < n; i++) {
+                    msgModel.append({ msg: d[i] })
+                    ids.push(d[i].id)
+                }
+                page.committedCount = firstLive(newMsgs)
+                page.rawMsgs = newMsgs
                 return
             }
         }
-        // Structural change (session open/close): full rebuild.
+        // Structural change (session open/close/reload): full rebuild. The
+        // memoized rows belong to the previous transcript — drop them.
+        page.rowsCache = ({})
+        page.partTexts = ({})
+        page.partTextRequested = ({})
         msgModel.clear()
-        for (i = 0; i < n; i++) msgModel.append({ msg: newMsgs[i] })
+        var mirror = []
+        for (i = 0; i < n; i++) {
+            msgModel.append({ msg: d[i] })
+            mirror.push(d[i].id)
+        }
+        page.msgIds = mirror
+        page.committedCount = firstLive(newMsgs)
+        page.rawMsgs = newMsgs
     }
 
     // ---- form answer state ---------------------------------------------------
@@ -808,6 +1079,10 @@ Page {
         }
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        // Instantiate delegates one viewport ahead of the visible range: a
+        // fling then picks up ready-made items instead of paying delegate
+        // creation (markdown rows, RichText layout) inside scroll frames.
+        cacheBuffer: height
 
         header: Column {
             width: listView.width
@@ -842,13 +1117,17 @@ Page {
             // The headline (percent) stays on its own line — short enough to
             // end before the display notch; tokens & compaction details go
             // to the second line.
-            Column {
+            // The MouseArea must NOT live inside the Column: `anchors.fill`
+            // on a Column child is illegal in Qt 5 and silently breaks the
+            // whole Column's layout — the two text rows stacked at (0,0),
+            // hiding the tokens/compaction line behind the headline.
+            Item {
                 id: ctxMeter
                 visible: page.usage !== null && page.usage.window
                          && page.usage.window.limit > 0
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
-                spacing: Theme.paddingSmall
+                height: ctxCol.height
 
                 property var w: page.usage !== null ? page.usage.window : null
                 property real ratio: w && w.limit > 0
@@ -856,46 +1135,54 @@ Page {
                 property real trigRatio: w && w.limit > 0 && w.compactionTrigger
                                          ? w.compactionTrigger / w.limit : 0
 
-                Rectangle {
+                Column {
+                    id: ctxCol
                     width: parent.width
-                    height: 6
-                    radius: 3
-                    color: Theme.rgba(Theme.secondaryColor, 0.2)
+                    spacing: Theme.paddingSmall
 
                     Rectangle {
-                        width: parent.width * ctxMeter.ratio
-                        height: parent.height
-                        radius: parent.radius
-                        color: ctxMeter.trigRatio > 0 && ctxMeter.ratio >= ctxMeter.trigRatio
-                               ? Theme.errorColor
-                               : (ctxMeter.ratio >= 0.7 ? Theme.highlightColor
-                                                        : Theme.secondaryHighlightColor)
-                    }
-                }
+                        width: parent.width
+                        height: 6
+                        radius: 3
+                        color: Theme.rgba(Theme.secondaryColor, 0.2)
 
-                Label {
-                    width: parent.width
-                    text: qsTr("context %1%").arg(Math.round(ctxMeter.ratio * 100))
-                    color: Theme.secondaryColor
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                }
-
-                Label {
-                    width: parent.width
-                    text: {
-                        var u = page.usage
-                        if (!u || !u.window) return ""
-                        var w = ctxMeter.w
-                        var s = page.fmtTokens(w.measured) + " / " + page.fmtTokens(w.limit)
-                        if (w.compactionTrigger)
-                            s += "  ·  " + qsTr("compacts at %1").arg(page.fmtTokens(w.compactionTrigger))
-                        if (u.compactionCount > 0)
-                            s += "  ·  " + qsTr("%1× compacted").arg(u.compactionCount)
-                        return s
+                        Rectangle {
+                            width: parent.width * ctxMeter.ratio
+                            height: parent.height
+                            radius: parent.radius
+                            color: ctxMeter.trigRatio > 0 && ctxMeter.ratio >= ctxMeter.trigRatio
+                                   ? Theme.errorColor
+                                   : (ctxMeter.ratio >= 0.7 ? Theme.highlightColor
+                                                            : Theme.secondaryHighlightColor)
+                        }
                     }
-                    color: Theme.secondaryColor
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                    elide: Text.ElideRight
+
+                    Label {
+                        width: parent.width
+                        text: qsTr("context %1%").arg(Math.round(ctxMeter.ratio * 100))
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                    }
+
+                    Label {
+                        width: parent.width
+                        text: {
+                            var u = page.usage
+                            if (!u || !u.window) return ""
+                            // Read the fresh usage, not `ctxMeter.w` — that
+                            // mirror binding may not have re-evaluated yet.
+                            var w = u.window
+                            var s = page.fmtTokens(w.measured) + " / " + page.fmtTokens(w.limit)
+                            if (w.compactionTrigger)
+                                s += "  ·  " + qsTr("compacts at %1").arg(page.fmtTokens(w.compactionTrigger))
+                            if (u.compactionCount > 0)
+                                s += "  ·  " + qsTr("%1× compacted").arg(u.compactionCount)
+                            return s
+                        }
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        elide: Text.ElideRight
+                    }
                 }
 
                 MouseArea {
@@ -1209,7 +1496,11 @@ Page {
                                     id: sumLabel
                                     x: sumSlot.width + Theme.paddingSmall
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width - x - sumHint.width - Theme.paddingSmall
+                                    width: Math.max(0, parent.width - x
+                                                    - sumHint.width
+                                                    - (sumBg.visible
+                                                       ? sumBg.width + Theme.paddingSmall : 0)
+                                                    - Theme.paddingSmall)
                                     text: rowText || ""
                                     elide: Text.ElideRight
                                     color: Theme.secondaryHighlightColor
@@ -1232,6 +1523,24 @@ Page {
                                 MouseArea {
                                     anchors.fill: parent
                                     onClicked: page.toggleGroup(message.id + ":" + rowStart)
+                                }
+
+                                // See the tool row: background from where
+                                // the running command is actually visible.
+                                Label {
+                                    id: sumBg
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.right: sumHint.left
+                                    rightPadding: Theme.paddingSmall
+                                    text: qsTr("Background")
+                                    visible: rowType === "summary" && rowRunning && rowShell
+                                    color: Theme.highlightColor
+                                    font.pixelSize: Theme.fontSizeExtraSmall
+                                    font.bold: true
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: bridge.background_session()
+                                    }
                                 }
                             }
 
@@ -1263,20 +1572,68 @@ Page {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: page.toggleReasoning(message.id + ":" + rowIdx)
+                                        onClicked: {
+                                            page.toggleReasoning(message.id + ":" + rowIdx)
+                                            // Expanding a truncated block
+                                            // pulls its full text from the
+                                            // server (once per part).
+                                            if (page.reasoningExpanded[message.id + ":" + rowIdx]
+                                                    && rowPart)
+                                                page.requestPartText(
+                                                    page.rawMid(message, rowPart),
+                                                    page.rawIdx(message, rowIdx, rowPart),
+                                                    rowPart.truncated)
+                                        }
                                     }
                                 }
 
                                 Label {
                                     width: parent.width
                                     visible: page.reasoningExpanded[message.id + ":" + rowIdx] === true
-                                    text: rowPart ? MD.mdToHtml(rowPart.text || "") : ""
-                                    textFormat: Text.RichText
-                                    wrapMode: Text.Wrap
+                                             && page.partTextLoading(page.rawMid(message, rowPart),
+                                                                     page.rawIdx(message, rowIdx, rowPart))
+                                    text: qsTr("loading full text …")
                                     color: Theme.secondaryColor
                                     font.pixelSize: Theme.fontSizeExtraSmall
-                                    opacity: page.dimOpacity
-                                    onLinkActivated: Qt.openUrlExternally(link)
+                                    font.italic: true
+                                    opacity: page.hintOpacity
+                                }
+
+                                // Expanded text. Long full texts (fetched
+                                // from the server) get their own viewport —
+                                // a 50 KB thought must not turn the message
+                                // delegate into a ten-screen column.
+                                SilicaFlickable {
+                                    id: reasoningFlick
+                                    width: parent.width
+                                    visible: page.reasoningExpanded[message.id + ":" + rowIdx] === true
+                                    height: Math.min(reasoningText.implicitHeight,
+                                                     Screen.height / 2)
+                                    contentHeight: reasoningText.implicitHeight
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+
+                                    Label {
+                                        id: reasoningText
+                                        width: parent.width
+                                        text: rowPart
+                                              ? MD.mdToHtml(page.partText(page.rawMid(message, rowPart),
+                                                                          page.rawIdx(message, rowIdx, rowPart),
+                                                                          rowPart.text || ""))
+                                              : ""
+                                        textFormat: Text.RichText
+                                        wrapMode: Text.Wrap
+                                        color: Theme.secondaryColor
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        opacity: page.dimOpacity
+                                        onLinkActivated: Qt.openUrlExternally(link)
+                                    }
+                                }
+
+                                VerticalScrollDecorator {
+                                    flickable: reasoningFlick
+                                    visible: reasoningFlick.visible
+                                             && reasoningFlick.contentHeight > reasoningFlick.height
                                 }
                             }
 
@@ -1336,12 +1693,38 @@ Page {
                                         id: nameLabel
                                         x: statusSlot.width + Theme.paddingSmall
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: parent.width - x - hintLabel.width - parent.spacing
+                                        width: Math.max(0, Math.min(
+                                                   implicitWidth,
+                                                   parent.width - x
+                                                   - hintLabel.width
+                                                   - 2 * Theme.paddingSmall))
                                         text: (rowPart && rowPart.name) || ""
                                         elide: Text.ElideRight
                                         color: Theme.secondaryHighlightColor
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                         font.bold: true
+                                    }
+
+                                    // Input summary (file path / command) right
+                                    // after the name, so an expanded group shows
+                                    // WHAT each read/edit/shell call touched
+                                    // without tapping every row. Elides; the
+                                    // full value is in the tap-to-show block.
+                                    Label {
+                                        id: rowInput
+                                        x: nameLabel.x + nameLabel.width + Theme.paddingSmall
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.max(0, parent.width - x
+                                                        - hintLabel.width
+                                                        - (rowBg.visible
+                                                           ? rowBg.width + Theme.paddingSmall : 0)
+                                                        - Theme.paddingSmall)
+                                        text: (rowPart && rowPart.input) || ""
+                                        visible: text.length > 0
+                                        elide: Text.ElideMiddle
+                                        color: Theme.secondaryColor
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        font.family: "DejaVu Sans Mono"
                                     }
 
                                     // Expansion hint, mirrors the reasoning row.
@@ -1359,7 +1742,41 @@ Page {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: page.toggleTool(message.id + ":" + rowIdx)
+                                        onClicked: {
+                                            page.toggleTool(message.id + ":" + rowIdx)
+                                            // Expanding a row whose output was
+                                            // capped pulls the full text once.
+                                            if (page.toolExpanded[message.id + ":" + rowIdx]
+                                                    && rowPart)
+                                                page.requestPartText(
+                                                    page.rawMid(message, rowPart),
+                                                    page.rawIdx(message, rowIdx, rowPart),
+                                                    rowPart.outputTruncated)
+                                        }
+                                    }
+
+                                    // Background the running command right
+                                    // from the row it runs in — the header
+                                    // action sits at the top of the list and
+                                    // scrolls out of view in a long chat,
+                                    // exactly when it is needed. Declared
+                                    // after the row MouseArea so its own
+                                    // clicks win over the row toggle.
+                                    Label {
+                                        id: rowBg
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.right: hintLabel.left
+                                        rightPadding: Theme.paddingSmall
+                                        text: qsTr("Background")
+                                        visible: page.toolRunning(rowPart)
+                                                 && page.backgroundable(rowPart)
+                                        color: Theme.highlightColor
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        font.bold: true
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onClicked: bridge.background_session()
+                                        }
                                     }
                                 }
 
@@ -1372,6 +1789,19 @@ Page {
                                     width: parent.width
                                     spacing: 2
                                     visible: page.toolExpanded[message.id + ":" + rowIdx] === true
+
+                                    Label {
+                                        width: parent.width
+                                        visible: rowPart
+                                                 && rowPart.outputTruncated === true
+                                                 && page.partTextLoading(page.rawMid(message, rowPart),
+                                                                         page.rawIdx(message, rowIdx, rowPart))
+                                        text: qsTr("loading full output …")
+                                        color: Theme.secondaryColor
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        font.italic: true
+                                        opacity: page.hintOpacity
+                                    }
 
                                     Item {
                                         width: parent.width
@@ -1431,7 +1861,11 @@ Page {
 
                                     Item {
                                         width: parent.width
-                                        height: outputLabel.implicitHeight
+                                        // Fetched outputs can be hundreds of
+                                        // KB — keep the row a viewport tall
+                                        // and let `outputFlick` scroll the rest.
+                                        height: Math.min(outputLabel.implicitHeight,
+                                                         Screen.height / 2)
                                         visible: rowPart ? (rowPart.output || "").length > 0 : false
 
                                         SilicaFlickable {
@@ -1445,7 +1879,9 @@ Page {
                                                 id: outputLabel
                                                 textFormat: Text.PlainText
                                                 wrapMode: Text.NoWrap
-                                                text: (rowPart && rowPart.output) || ""
+                                                text: page.partText(page.rawMid(message, rowPart),
+                                                                    page.rawIdx(message, rowIdx, rowPart),
+                                                                    (rowPart && rowPart.output) || "")
                                                 color: Theme.secondaryColor
                                                 font.pixelSize: Theme.fontSizeExtraSmall
                                                 font.family: "DejaVu Sans Mono"
@@ -1454,6 +1890,10 @@ Page {
                                         }
 
                                         HorizontalScrollDecorator { flickable: outputFlick }
+                                        VerticalScrollDecorator {
+                                            flickable: outputFlick
+                                            visible: outputFlick.contentHeight > outputFlick.height
+                                        }
                                     }
                                 }
                             }
@@ -1466,7 +1906,37 @@ Page {
         VerticalScrollDecorator {}
 
         // Stickiness: any user flick re-evaluates against the bottom edge.
-        onMovementEnded: page.stickToBottom = listView.atYEnd
+        // Flick inertia is computed against ESTIMATED delegate heights and
+        // can land past the real content end — in that unrendered blank
+        // band `atYEnd` reads false, so a sticky view would never recover
+        // (no further content event fires while idle). Land on the real end
+        // before evaluating stickiness (blank chat after opening a long
+        // session and flicking early).
+        onMovementEnded: {
+            if (listView.contentY > listView.contentHeight - listView.height)
+                listView.positionViewAtEnd()
+            page.stickToBottom = listView.atYEnd
+        }
+
+        // Delegates keep growing after the publish that added them lands
+        // (markdown layout, tool output and diffs arriving): the publish-time
+        // snap runs against a still-estimated contentHeight and lands short
+        // of the real end, leaving the newest lines below the fold with no
+        // further event to re-snap on. Re-arm the follow snap on every
+        // content growth while stuck — it converges once layout settles.
+        onContentHeightChanged: {
+            if (moving)
+                return
+            if (page.stickToBottom) {
+                scrollTimer.restart()
+                return
+            }
+            // Settling layout can shrink the real end under a view that was
+            // already at (or estimated past) it — same blank band as an
+            // inertia overshoot, clamp it back onto the last row.
+            if (listView.contentY > listView.contentHeight - listView.height)
+                listView.positionViewAtEnd()
+        }
     }
 
     // ---- history loading indicator ----------------------------------------
@@ -1486,7 +1956,7 @@ Page {
         BusyIndicator {
             anchors.horizontalCenter: parent.horizontalCenter
             running: page.historyLoading
-            size: BusyIndicatorSize.small
+            size: BusyIndicatorSize.Small
         }
 
         Label {
@@ -2278,8 +2748,9 @@ Page {
         repeat: true
         onTriggered: {
             var s
+            var statusRaw = bridge.status_json()
             try {
-                s = JSON.parse(bridge.status_json())
+                s = JSON.parse(statusRaw)
             } catch (e) {
                 // Bridge not ready yet at startup; anything later is a bug.
                 console.log("poll: status parse error: " + e)
@@ -2290,6 +2761,21 @@ Page {
             // page's history (never another session's, never once it landed).
             page.historyLoading = s.historyLoading === true
                                   && s.current === page.sessionId
+            // A finished part-text fetch (reasoning/tool output expanded
+            // from the server)? Merge it into `partTexts` exactly once.
+            if (s.partTextVersion !== undefined
+                    && s.partTextVersion !== page.partTextVersion) {
+                page.partTextVersion = s.partTextVersion
+                try {
+                    var pt = JSON.parse(bridge.part_text_json())
+                    var ptk = pt.mid + "#" + pt.idx
+                    page.partTexts[ptk] = pt.text !== undefined ? pt.text : ""
+                    page.partTextRequested[ptk] = false
+                    page.partTextTick++
+                } catch (e) {
+                    console.log("poll: part text parse error: " + e)
+                }
+            }
             // Keep this page's session asserted on the worker. While the
             // worker's current differs (open_session in flight, or another
             // chat took over while this page was covered), re-assert at
@@ -2305,6 +2791,26 @@ Page {
             }
             if (s.feedVersion === page.feedVersion) return
             var raw = bridge.feed_json()
+            // Multi-MB feeds (long sessions): the JSON.parse is the single
+            // most expensive GUI-thread step (~50 ms on a phone). During
+            // streaming there is a new version every poll — cap huge feeds
+            // to ~2 refreshes per second instead; everything else (status,
+            // dialogs, indicators) keeps its normal cadence.
+            // Full publishes (new message, turn end) are skipped entirely
+            // while the list moves — parsing 5 MB mid-fling would stutter
+            // even if the result were dropped. The version is not consumed,
+            // so the newest snapshot lands the moment movement ends.
+            // Both big-feed gates apply only while the page actually shows
+            // a transcript: right after opening a session the loading flag
+            // is already cleared, and throttling then would leave the page
+            // visibly empty until the next tick ("spinner, then blank chat").
+            if (raw.length > 3000000 && page.feedHasContent()) {
+                if (listView.moving || listView.flicking)
+                    return
+                if (Date.now() - page.lastFeedParse < 400)
+                    return
+            }
+            page.lastFeedParse = Date.now()
             var feed
             try {
                 feed = JSON.parse(raw)
@@ -2316,6 +2822,55 @@ Page {
                             + " head=" + raw.slice(0, 60))
                 return
             }
+            // Scrolling through a long transcript while the agent streams:
+            // applying even a small delta costs a delegate rebind plus row
+            // rebuild (tens of ms) — exactly the frame budget a fling needs.
+            // Skip deltas while the user moves the list; the version is not
+            // consumed, so the newest state lands the moment movement ends.
+            if (feed.delta && (listView.moving || listView.flicking))
+                return
+            // Content-only delta publish (worker `publish_feed`): merge the
+            // changed messages into the retained full feed. Between a full
+            // publish and its deltas the feed-wide state (busy, note,
+            // dialogs, session meta) is guaranteed unchanged, so everything
+            // but `messages` carries over from the base.
+            var msgs = feed.messages
+            var deltaIdx = null
+            if (feed.delta) {
+                var base = page.feed
+                if (base && base.messages) {
+                    var arr = base.messages.slice()
+                    var ok = true
+                    var idxs = []
+                    for (var d = 0; d < feed.delta.length; d++) {
+                        var it = feed.delta[d]
+                        // Indices arrive ascending; entries at the very end
+                        // of the list are appends (new live messages).
+                        if (it.i === arr.length)
+                            arr.push(it.msg)
+                        else if (it.i < arr.length)
+                            arr[it.i] = it.msg
+                        else {
+                            ok = false
+                            break
+                        }
+                        idxs.push(it.i)
+                    }
+                    if (ok) {
+                        // `feed` itself carries all non-message fields; only
+                        // the message list arrives as a sparse patch.
+                        feed.messages = arr
+                        msgs = arr
+                        deltaIdx = idxs
+                    }
+                }
+                if (deltaIdx === null) {
+                    // Delta without a baseline (page mounted mid-stream):
+                    // demand the complete feed and retry next tick.
+                    bridge.request_full_feed()
+                    return
+                }
+            }
             // The feed is the worker's CURRENT session. Until this page's
             // session is current again (open_session still in flight), keep
             // the previous content and retry next tick — never render the
@@ -2325,7 +2880,7 @@ Page {
             page.feed = feed
             page.modeBusy = false
             page.modelBusy = false
-            page.applyMessages(feed.messages)
+            page.applyMessages(msgs, deltaIdx)
             // The window usage changed with the run that just finished (or
             // with a compaction/model switch — all of them bump the feed);
             // refetch the meter, throttled.
