@@ -720,6 +720,29 @@ impl FeedState {
                 self.feed.note = Some(format!("compact failed: {note}"));
                 None
             }
+            // Switched from the desktop/TUI: the mode pill and model word
+            // follow at once (these events carry the new value).
+            "session.agent.selected" => {
+                if let Some(a) = ev
+                    .data
+                    .get("agent")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    self.feed.agent = Some(a.to_string());
+                }
+                None
+            }
+            "session.model.selected" => {
+                if let Some(m) = ev.data.get("model") {
+                    let pid = m.get("providerID").and_then(|p| p.as_str()).unwrap_or("");
+                    let id = m.get("id").and_then(|i| i.as_str()).unwrap_or("");
+                    if pid != "" && id != "" {
+                        self.feed.model = Some(format!("{pid}/{id}"));
+                    }
+                }
+                None
+            }
             // Server-level events that carry no per-message content. The
             // worker acts on session lifecycle ones by resyncing the session
             // list; the feed itself stays untouched.
@@ -1671,6 +1694,44 @@ mod tests {
         assert_eq!(v["forms"][0]["title"], "Q");
         assert_eq!(v["jobs"][0]["kind"], "shell");
         assert_eq!(v["jobs"][0]["command"], "ls -la");
+    }
+
+    #[test]
+    fn agent_and_model_selection_events_update_the_pill_and_model_word() {
+        let mut st = FeedState::new();
+        // Switch from the desktop/TUI: event carries the new value.
+        assert_eq!(
+            st.apply(&ev(
+                "session.agent.selected",
+                json!({"sessionID": "ses_1", "agent": "plan", "previous": "build"})
+            )),
+            None
+        );
+        assert_eq!(st.feed.agent.as_deref(), Some("plan"));
+        assert_eq!(st.feed.unknown_events, 0);
+        assert_eq!(
+            st.apply(&ev(
+                "session.model.selected",
+                json!({
+                    "sessionID": "ses_1",
+                    "model": {"providerID": "radiance-8017", "id": "deepseek-v4.1-flash-1214"},
+                    "previous": {"providerID": "radiance-8017", "id": "other"}
+                })
+            )),
+            None
+        );
+        assert_eq!(
+            st.feed.model.as_deref(),
+            Some("radiance-8017/deepseek-v4.1-flash-1214")
+        );
+        // Empty/incomplete payloads never blank the existing value.
+        st.apply(&ev("session.agent.selected", json!({"agent": ""})));
+        assert_eq!(st.feed.agent.as_deref(), Some("plan"));
+        st.apply(&ev("session.model.selected", json!({"model": {"id": ""}})));
+        assert_eq!(
+            st.feed.model.as_deref(),
+            Some("radiance-8017/deepseek-v4.1-flash-1214")
+        );
     }
 
     #[test]
