@@ -54,6 +54,13 @@ pub enum Cmd {
         model_id: String,
         variant: String,
     },
+    /// Fetch the FULL text of one message part (a reasoning block or tool
+    /// output the feed snapshot only carries truncated) and publish it as
+    /// `{mid, idx, text}` (`{"mid","idx","error"}` on failure).
+    FetchPartText {
+        message_id: String,
+        index: i64,
+    },
     /// Create a session at `directory` (absolute path on the server) and
     /// open it in the chat.
     NewSession {
@@ -98,6 +105,9 @@ pub enum Cmd {
         directory: String,
     },
     Interrupt,
+    /// The UI lost its full-feed baseline (page mounted mid delta-stream):
+    /// force the next feed publish to be the complete snapshot.
+    FullFeed,
     /// Move the session's active foreground backgroundable tools (running
     /// shell commands) into background observation — `POST …/background`.
     BackgroundSession,
@@ -168,6 +178,10 @@ pub struct Shared {
     pub diff_json: String,
     pub diff_session: String,
     pub diff_version: u64,
+    /// Full text of one message part: `{mid, idx, text}` or
+    /// `{mid, idx, error}`; `partTextVersion` bumps per fetch.
+    pub part_text_json: String,
+    pub part_text_version: u64,
     /// Pairing progress/error JSON and its change counter.
     pub pairing_json: String,
     pub pairing_version: u64,
@@ -240,6 +254,10 @@ pub struct AppBridge {
         self.push(Cmd::CloseSession);
     }),
 
+    request_full_feed: qt_method!(fn request_full_feed(&self) {
+        self.push(Cmd::FullFeed);
+    }),
+
     send_prompt: qt_method!(fn send_prompt(&self, text: QString) {
         self.push(Cmd::SendPrompt { text: text.to_string() });
     }),
@@ -257,6 +275,16 @@ pub struct AppBridge {
             provider_id: provider_id.to_string(),
             model_id: model_id.to_string(),
             variant: variant.to_string(),
+        });
+    }),
+
+    /// Fetch the full text of one message part (truncated reasoning or
+    /// tool output) from the server; result via `part_text_json` once
+    /// `partTextVersion` changes.
+    fetch_part_text: qt_method!(fn fetch_part_text(&self, message_id: QString, index: i32) {
+        self.push(Cmd::FetchPartText {
+            message_id: message_id.to_string(),
+            index: index as i64,
         });
     }),
 
@@ -370,6 +398,7 @@ pub struct AppBridge {
             "shellOutputVersion": guard.shell_output_version,
             "savedPermissionsVersion": guard.saved_permissions_version,
             "diffVersion": guard.diff_version,
+            "partTextVersion": guard.part_text_version,
             "pairingVersion": guard.pairing_version,
             "statsVersion": guard.stats_version,
             "automationsVersion": guard.automations_version,
@@ -430,6 +459,15 @@ pub struct AppBridge {
                     .as_str(),
             ),
             Err(_) => QString::from("{\"project\":\"\",\"data\":[]}"),
+        }
+    }),
+
+    /// Full part text `{mid, idx, text}` (or `{mid, idx, error}`) of the
+    /// last `fetch_part_text` request (read when `partTextVersion` changed).
+    part_text_json: qt_method!(fn part_text_json(&self) -> QString {
+        match self.shared.lock() {
+            Ok(g) => QString::from(g.part_text_json.as_str()),
+            Err(_) => QString::from(""),
         }
     }),
 

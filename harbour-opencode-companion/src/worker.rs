@@ -81,6 +81,14 @@ struct State {
     feed_dirty: bool,
     /// When the feed was last published (drives the coalescing window).
     last_publish: Option<Instant>,
+    /// Non-message feed fields (busy/note/dialogs/jobs/session meta/models)
+    /// as of the last publish. Any difference publishes those fields again
+    /// (as part of a delta — they are repeated there); no difference and no
+    /// message change skips the publish entirely.
+    pub_side: Option<serde_json::Value>,
+    /// `feed.messages.len()` at the last publish — messages past this index
+    /// are appends and travel in the next delta.
+    pub_len: usize,
 }
 
 const SESSION_REFRESH: Duration = Duration::from_secs(2);
@@ -498,9 +506,14 @@ impl State {
                     model: None,
                     created: Some(now),
                     tps: None,
-                    parts: vec![PartView::Text { text: text.clone() }],
+                    parts: vec![PartView::Text {
+                        text: text.clone(),
+                        truncated: false,
+                    }],
                     live: false,
                 });
+                let idx = self.feed.feed.messages.len() - 1;
+                self.feed.mark_changed(idx);
                 self.feed.feed.busy = true;
                 self.publish_feed(shared);
                 match client.send_prompt(&current, &text).await {
@@ -678,6 +691,40 @@ impl State {
                         });
                     }
                 }
+            }
+            Cmd::FetchPartText { message_id, index } => {
+                let Some(client) = self.client.clone() else { return };
+                let Some(current) = self.current.clone() else { return };
+                let outcome = match client.message(&current, &message_id).await {
+                    Ok(msg) => {
+                        let part = if index >= 0 {
+                            msg.content.get(index as usize).cloned()
+                        } else {
+                            None
+                        };
+                        match part.as_ref().and_then(opencode_client::full_part_text) {
+                            Some(text) => serde_json::json!({
+                                "mid": message_id, "idx": index, "text": text,
+                            }),
+                            None => serde_json::json!({
+                                "mid": message_id, "idx": index,
+                                "error": "part has no text",
+                            }),
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("fetch part text {message_id}#{index}: {e}");
+                        serde_json::json!({"mid": message_id, "idx": index, "error": e})
+                    }
+                };
+                set(shared, |s| {
+                    s.part_text_json = outcome.to_string();
+                    s.part_text_version += 1;
+                });
+            }
+            Cmd::FullFeed => {
+                self.feed.mark_structural();
+                self.publish_feed(shared);
             }
             Cmd::Interrupt => {
                 let Some(client) = self.client.clone() else { return };
@@ -1084,6 +1131,22 @@ impl State {
                 // Turn over: the settled message now carries tokens + timing,
                 // and the context window has its new size. (A compaction's
                 // summary changes the context size too.)
+                if ev.kind == "session.compaction.ended" {
+                    // The summary is a history-only message (`type:
+                    // "compaction"`, text in `summary`) — it is never
+                    // streamed as content events, so reload the history to
+                    // surface it without reopening the session.
+                    if let (Some(client), Some(current)) =
+                        (self.client.clone(), self.current.clone())
+                    {
+                        match client.messages(&current).await {
+                            Ok(messages) => self.feed.load_history(&messages),
+                            Err(e) => {
+                                log::warn!("reload history after compaction: {e}")
+                            }
+                        }
+                    }
+                }
                 self.stamp_last_tps().await;
                 self.refresh_session_meta(shared).await;
                 // refresh_session_meta just published the settled feed.
@@ -1330,7 +1393,70 @@ impl State {
     }
 
     fn publish_feed(&mut self, shared: &Arc<Mutex<Shared>>) {
-        let json = serde_json::to_string(&self.feed.feed).unwrap_or_else(|_| "{\"messages\":[]}".into());
+        // The non-message fields the UI reads from the feed. Deltas repeat
+        // them, so consumers that read `feed_json` directly (processes
+        // page) see a complete picture in either shape.
+        let side = {
+            let f = &self.feed.feed;
+            serde_json::json!({
+                "busy": f.busy,
+                "note": f.note,
+                "unknown_events": f.unknown_events,
+                "permissions": f.permissions,
+                "forms": f.forms,
+                "jobs": f.jobs,
+                "project_dir": f.project_dir,
+                "context_tokens": f.context_tokens,
+                "agent": f.agent,
+                "model": f.model,
+                "models": f.models,
+            })
+        };
+        let side_changed = self.pub_side.as_ref().map_or(true, |prev| *prev != side);
+        let side_now = side.clone();
+        let json = {
+            let feed = &self.feed.feed;
+            // Messages changed this round plus messages appended since the
+            // last publish; QML merges them into its copy by index. Only a
+            // history rebuild (`structural_dirty`, or a list that shrank)
+            // invalidates that copy — then a full snapshot goes out. QML
+            // re-parsing a multi-megabyte feed per publish was the stutter
+            // in very long chats, streaming or idle.
+            let grown = feed.messages.len() >= self.pub_len;
+            let mut idxs: Vec<usize> = feed
+                .changed
+                .iter()
+                .copied()
+                .filter(|&i| i < feed.messages.len())
+                .collect();
+            if grown {
+                idxs.extend(self.pub_len..feed.messages.len());
+            }
+            idxs.sort_unstable();
+            idxs.dedup();
+            let delta_ok = !feed.structural_dirty && grown && idxs.len() <= 32;
+            if !delta_ok {
+                serde_json::to_string(feed).unwrap_or_else(|_| "{\"messages\":[]}".into())
+            } else if !side_changed && idxs.is_empty() {
+                // A periodic refetch hit a session that changed nothing:
+                // no version bump, so the UI stays quiet (idle chats must
+                // not repaint under a scroll).
+                return;
+            } else {
+                let items: Vec<serde_json::Value> = idxs
+                    .iter()
+                    .map(|&i| serde_json::json!({ "i": i, "msg": &feed.messages[i] }))
+                    .collect();
+                let mut obj = side;
+                obj["delta"] = serde_json::Value::Array(items);
+                obj["messages"] = serde_json::json!([]);
+                obj.to_string()
+            }
+        };
+        self.pub_side = Some(side_now);
+        self.pub_len = self.feed.feed.messages.len();
+        self.feed.feed.structural_dirty = false;
+        self.feed.feed.changed.clear();
         let busy = self.feed.feed.busy;
         self.last_publish = Some(Instant::now());
         set(shared, |s| {

@@ -46,6 +46,7 @@ pub enum ToolStatus {
 
 /// A tool call row in the feed: what was called, with what, and how it went.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolView {
     pub name: String,
     /// One-line summary of the call input (`command`, file path, …).
@@ -53,6 +54,10 @@ pub struct ToolView {
     pub status: ToolStatus,
     /// First chars of the tool output, when available.
     pub output: Option<String>,
+    /// `output` was cut off — QML can fetch the full text from the server
+    /// when the row is expanded (see the app's `fetch_part_text`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub output_truncated: bool,
     /// Line diff of an edit-style call (old/new strings present) — the
     /// replacement rendered as removed/added lines instead of raw input.
     pub diff: Option<Vec<DiffLine>>,
@@ -200,8 +205,18 @@ fn model_switch_text(m: &Message) -> Option<String> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PartView {
-    Text { text: String },
-    Reasoning { text: String },
+    Text {
+        text: String,
+        /// `text` was cut off for the feed; the full text lives on the
+        /// server (fetched on expand, see the app's `fetch_part_text`).
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Reasoning {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
     Tool(ToolView),
     /// Quiet system line (agent/model switch, injected input) — dim small
     /// text, no bubble, no markdown.
@@ -268,6 +283,18 @@ pub struct Feed {
     /// (`GET /api/model`), pre-filtered: `{id, providerID, name, variants:
     /// [{id}]}` — the composer's model picker reads this.
     pub models: Vec<serde_json::Value>,
+    /// Indices into `messages` whose content changed since the last
+    /// publish — the basis for delta publishing. Transport bookkeeping,
+    /// never serialized.
+    #[serde(skip)]
+    pub changed: std::collections::HashSet<usize>,
+    /// The published message list is invalid (history reload — the list was
+    /// replaced, not just grown): the next publish must be the complete
+    /// feed. Message appends and content changes do not set this; they
+    /// travel as deltas (`mark_changed`, or indices past the published
+    /// length).
+    #[serde(skip)]
+    pub structural_dirty: bool,
 }
 
 /// Which kind of stream a live accumulator tracks.
@@ -317,6 +344,8 @@ impl Default for Feed {
             agent: None,
             model: None,
             models: Vec::new(),
+            changed: std::collections::HashSet::new(),
+            structural_dirty: true,
         }
     }
 }
@@ -324,6 +353,22 @@ impl Default for Feed {
 impl FeedState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Record that message `idx` changed content (streaming text, tool
+    /// status, tps …) — it will go out in the next delta publish.
+    pub fn mark_changed(&mut self, idx: usize) {
+        // A pending structural rebuild publishes everything anyway.
+        if !self.feed.structural_dirty {
+            self.feed.changed.insert(idx);
+        }
+    }
+
+    /// Record that the feed's SHAPE changed (rebuild, new message, dialog
+    /// or session-meta update): the next publish must be complete.
+    pub fn mark_structural(&mut self) {
+        self.feed.structural_dirty = true;
+        self.feed.changed.clear();
     }
 
     /// Rebuild the feed from a `GET /api/session/{id}/message` history.
@@ -334,6 +379,7 @@ impl FeedState {
     /// lines, `idle` and other contentless markers are skipped — a message
     /// without parts would render as an empty bubble.
     pub fn load_history(&mut self, messages: &[Message]) {
+        self.mark_structural();
         self.feed.messages.clear();
         self.msg_index.clear();
         self.streams.clear();
@@ -346,7 +392,10 @@ impl FeedState {
             let role = match m.kind.as_str() {
                 "user" => {
                     if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
-                        parts.push(PartView::Text { text: text.to_string() });
+                        parts.push(PartView::Text {
+                            text: text.to_string(),
+                            truncated: false,
+                        });
                     }
                     Role::User
                 }
@@ -377,11 +426,31 @@ impl FeedState {
                     }
                     Role::System
                 }
-                // shell / skill / compaction / location-switched / future
-                // types: rendered when they carry text or content at all.
+                "compaction" => {
+                    // The compaction summary lives in `summary`, never in
+                    // `content` — a quiet notice line as lead-in, then the
+                    // full markdown body as a normal text part. (Summaries
+                    // are model-bounded; clip defensively at the same size
+                    // a streamed text part caps at.)
+                    if let Some(s) = m.summary.as_deref().filter(|t| !t.trim().is_empty()) {
+                        parts.push(PartView::Notice {
+                            text: "context summary".to_string(),
+                        });
+                        parts.push(PartView::Text {
+                            text: truncate(s, 20_000),
+                            truncated: false,
+                        });
+                    }
+                    Role::System
+                }
+                // shell / skill / location-switched / future types:
+                // rendered when they carry text or content at all.
                 _ => {
                     if let Some(text) = m.text.as_deref().filter(|t| !t.is_empty()) {
-                        parts.push(PartView::Text { text: text.to_string() });
+                        parts.push(PartView::Text {
+                            text: text.to_string(),
+                            truncated: false,
+                        });
                     }
                     for part in &m.content {
                         parts.push(part_view_from_json(part));
@@ -471,6 +540,7 @@ impl FeedState {
     pub fn set_tps(&mut self, message_id: &str, tps: f64) {
         if let Some(&idx) = self.msg_index.get(message_id) {
             self.feed.messages[idx].tps = Some(tps);
+            self.mark_changed(idx);
         }
     }
 
@@ -581,15 +651,15 @@ impl FeedState {
             }
             "session.tool.success" => {
                 if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
-                    let output = tool_output_preview(&ev.data);
-                    self.set_tool_status(mid, call, ToolStatus::Success, output);
+                    let (output, output_truncated) = tool_output_preview(&ev.data);
+                    self.set_tool_status(mid, call, ToolStatus::Success, output, output_truncated);
                 }
                 None
             }
             "session.tool.failed" => {
                 if let (Some(mid), Some(call)) = (ev.assistant_message_id(), ev.call_id()) {
-                    let output = tool_output_preview(&ev.data);
-                    self.set_tool_status(mid, call, ToolStatus::Failed, output);
+                    let (output, output_truncated) = tool_output_preview(&ev.data);
+                    self.set_tool_status(mid, call, ToolStatus::Failed, output, output_truncated);
                 }
                 None
             }
@@ -715,10 +785,12 @@ impl FeedState {
         };
         self.msg_index.insert(id.to_string(), self.feed.messages.len());
         self.feed.messages.push(view);
+        let idx = self.feed.messages.len() - 1;
+        self.mark_changed(idx);
         if role == Role::Assistant && self.exec_open && self.turn_mid.is_none() {
             self.turn_mid = Some(id.to_string());
         }
-        self.feed.messages.len() - 1
+        idx
     }
 
     fn ensure_stream(&mut self, mid: &str, ord: u32, kind: StreamKind, ev: &EventEnvelope) {
@@ -728,10 +800,17 @@ impl FeedState {
         }
         let msg_idx = self.ensure_message(mid, Role::Assistant, ev);
         let part = match kind {
-            StreamKind::Text => PartView::Text { text: String::new() },
-            StreamKind::Reasoning => PartView::Reasoning { text: String::new() },
+            StreamKind::Text => PartView::Text {
+                text: String::new(),
+                truncated: false,
+            },
+            StreamKind::Reasoning => PartView::Reasoning {
+                text: String::new(),
+                truncated: false,
+            },
         };
         self.feed.messages[msg_idx].parts.push(part);
+        self.mark_changed(msg_idx);
         self.streams.insert(key, self.feed.messages[msg_idx].parts.len() - 1);
     }
 
@@ -739,22 +818,30 @@ impl FeedState {
         self.ensure_stream(mid, ord, kind, &EventEnvelope::synthetic());
         let Some(&part_idx) = self.streams.get(&(mid.to_string(), ord, kind)) else { return };
         let msg_idx = self.msg_index[mid] as usize;
-        if let Some(PartView::Text { text }) | Some(PartView::Reasoning { text }) =
+        if let Some(PartView::Text { text, .. }) | Some(PartView::Reasoning { text, .. }) =
             self.feed.messages[msg_idx].parts.get_mut(part_idx)
         {
             text.push_str(delta);
         }
+        self.mark_changed(msg_idx);
     }
 
     fn set_stream_final(&mut self, mid: &str, ord: u32, kind: StreamKind, text: &str) {
         let Some(&part_idx) = self.streams.get(&(mid.to_string(), ord, kind)) else { return };
         let msg_idx = self.msg_index[mid] as usize;
         let part = match kind {
-            StreamKind::Text => PartView::Text { text: text.to_string() },
-            StreamKind::Reasoning => PartView::Reasoning { text: text.to_string() },
+            StreamKind::Text => PartView::Text {
+                text: text.to_string(),
+                truncated: false,
+            },
+            StreamKind::Reasoning => PartView::Reasoning {
+                text: text.to_string(),
+                truncated: false,
+            },
         };
         if part_idx < self.feed.messages[msg_idx].parts.len() {
             self.feed.messages[msg_idx].parts[part_idx] = part;
+            self.mark_changed(msg_idx);
         }
     }
 
@@ -770,9 +857,11 @@ impl FeedState {
             input: String::new(),
             status,
             output: None,
+            output_truncated: false,
             diff: None,
         }));
         self.tools.insert(key, self.feed.messages[msg_idx].parts.len() - 1);
+        self.mark_changed(msg_idx);
     }
 
     fn tool_part_mut(&mut self, mid: &str, call: &str) -> Option<&mut PartView> {
@@ -804,14 +893,28 @@ impl FeedState {
                 t.name = name.to_string();
             }
         }
+        if let Some(&idx) = self.msg_index.get(mid) {
+            self.mark_changed(idx);
+        }
     }
 
-    fn set_tool_status(&mut self, mid: &str, call: &str, status: ToolStatus, output: Option<String>) {
+    fn set_tool_status(
+        &mut self,
+        mid: &str,
+        call: &str,
+        status: ToolStatus,
+        output: Option<String>,
+        output_truncated: bool,
+    ) {
         if let Some(PartView::Tool(t)) = self.tool_part_mut(mid, call) {
             t.status = status;
             if output.is_some() {
+                t.output_truncated = output_truncated;
                 t.output = output;
             }
+        }
+        if let Some(&idx) = self.msg_index.get(mid) {
+            self.mark_changed(idx);
         }
     }
 }
@@ -852,12 +955,24 @@ pub fn compute_tps(tokens: Option<&MessageTokens>, time: Option<&MessageTime>) -
 fn part_view_from_json(part: &serde_json::Value) -> PartView {
     let ptype = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match ptype {
-        "text" => PartView::Text {
-            text: part.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        },
-        "reasoning" => PartView::Reasoning {
-            text: part.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        },
+        "text" => {
+            let full = part.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            PartView::Text {
+                truncated: full.chars().count() > 20_000,
+                text: truncate(full, 20_000),
+            }
+        }
+        // Reasoning blocks are the biggest feed contributor in long
+        // sessions (multi-KB per part, hundreds of parts). The collapsed
+        // thought row shows a preview and the full text is fetched on
+        // expand, so keep the preview short but still a screen full.
+        "reasoning" => {
+            let full = part.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            PartView::Reasoning {
+                truncated: full.chars().count() > 2_500,
+                text: truncate(full, 2_500),
+            }
+        }
         "tool" => {
             let name = part.get("name").and_then(|v| v.as_str()).unwrap_or("tool").to_string();
             let state = part.get("state");
@@ -876,14 +991,18 @@ fn part_view_from_json(part: &serde_json::Value) -> PartView {
                 .map(summarize_tool_input_value)
                 .unwrap_or_default();
             let diff = input_value.and_then(diff_from_input);
-            let output = state
+            let (output, output_truncated) = match state
                 .and_then(|s| s.get("output").or_else(|| s.get("content")))
-                .and_then(tool_output_from_value);
+            {
+                Some(v) => tool_output_from_value(v),
+                None => (None, false),
+            };
             PartView::Tool(ToolView {
                 name,
                 input,
                 status,
                 output,
+                output_truncated,
                 diff,
             })
         }
@@ -914,15 +1033,16 @@ fn part_view_from_json(part: &serde_json::Value) -> PartView {
 
 /// Tool output preview from a `session.tool.success`-style payload
 /// (`data.content` is a list of `{type:"text",text:…}` parts).
-fn tool_output_preview(data: &serde_json::Value) -> Option<String> {
-    data.get("content").and_then(tool_output_from_value)
+fn tool_output_preview(data: &serde_json::Value) -> (Option<String>, bool) {
+    match data.get("content") {
+        Some(v) => tool_output_from_value(v),
+        None => (None, false),
+    }
 }
 
-fn tool_output_from_value(v: &serde_json::Value) -> Option<String> {
-    // Generous preview cap: long enough that real command output is readable
-    // in full, small enough that a pathological tool result cannot bloat the
-    // QML snapshot (the complete output stays on the server / desktop UI).
-    const LIMIT: usize = 2000;
+/// Join a tool output payload (`string`, or list of `{type:"text",…}`)
+/// without any cap.
+fn tool_output_uncapped(v: &serde_json::Value) -> Option<String> {
     let mut text = String::new();
     if let Some(items) = v.as_array() {
         for item in items {
@@ -939,13 +1059,21 @@ fn tool_output_from_value(v: &serde_json::Value) -> Option<String> {
         text.push_str(s);
     }
     if text.trim().is_empty() {
-        return None;
+        None
+    } else {
+        Some(text)
     }
-    if text.chars().count() > LIMIT {
-        let cut: String = text.chars().take(LIMIT).collect();
-        text = format!("{cut}…");
+}
+
+fn tool_output_from_value(v: &serde_json::Value) -> (Option<String>, bool) {
+    // Generous preview cap: long enough that real command output is readable
+    // in full, small enough that a pathological tool result cannot bloat the
+    // QML snapshot (the complete output stays on the server / desktop UI).
+    const LIMIT: usize = 2000;
+    match tool_output_uncapped(v) {
+        Some(t) if t.chars().count() > LIMIT => (Some(truncate(&t, LIMIT)), true),
+        other => (other, false),
     }
-    Some(text)
 }
 
 /// Summarize a tool input given as a raw JSON string (from
@@ -953,14 +1081,20 @@ fn tool_output_from_value(v: &serde_json::Value) -> Option<String> {
 pub fn summarize_tool_input(raw: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(raw) {
         Ok(v) => summarize_tool_input_value(&v),
-        Err(_) => truncate(raw.trim(), 300),
+        Err(_) => one_line(raw.trim()),
     }
+}
+
+/// Collapse all whitespace runs (including newlines) into single spaces:
+/// the row preview is a single-line label, and a multi-line command must
+/// not stretch the row or overlap its neighbours.
+fn one_line(s: &str) -> String {
+    truncate(&s.split_whitespace().collect::<Vec<_>>().join(" "), 300)
 }
 
 /// Summarize a tool input object: pick the most meaningful field, fall back
 /// to the first string value, then to truncated raw JSON.
 fn summarize_tool_input_value(v: &serde_json::Value) -> String {
-    const LIMIT: usize = 300;
     const FIELDS: [&str; 8] = [
         "command", "filePath", "path", "pattern", "query", "url", "description", "prompt",
     ];
@@ -968,22 +1102,46 @@ fn summarize_tool_input_value(v: &serde_json::Value) -> String {
         for field in FIELDS {
             if let Some(s) = obj.get(field).and_then(|f| f.as_str()) {
                 if !s.trim().is_empty() {
-                    return truncate(s.trim(), LIMIT);
+                    return one_line(s.trim());
                 }
             }
         }
         for value in obj.values() {
             if let Some(s) = value.as_str() {
                 if !s.trim().is_empty() {
-                    return truncate(s.trim(), LIMIT);
+                    return one_line(s.trim());
                 }
             }
         }
     }
     if let Some(s) = v.as_str() {
-        return truncate(s.trim(), LIMIT);
+        return one_line(s.trim());
     }
-    truncate(&v.to_string(), LIMIT)
+    one_line(&v.to_string())
+}
+
+/// serde helper: omit `truncated` flags that are false, keeping the feed
+/// JSON of ordinary parts unchanged.
+fn is_false(v: &bool) -> bool {
+    !v
+}
+
+/// Uncapped text of a raw history content part: `text` for text/reasoning
+/// parts, the tool output for tool parts. Used to serve the full text of a
+/// part the feed snapshot only carries in truncated form.
+pub fn full_part_text(part: &serde_json::Value) -> Option<String> {
+    match part.get("type").and_then(|v| v.as_str()) {
+        Some("text") | Some("reasoning") => part
+            .get("text")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_string),
+        Some("tool") => part
+            .get("state")
+            .and_then(|s| s.get("output").or_else(|| s.get("content")))
+            .and_then(tool_output_uncapped),
+        _ => None,
+    }
 }
 
 fn truncate(s: &str, limit: usize) -> String {
@@ -1053,11 +1211,11 @@ mod tests {
         assert_eq!(m.model.as_deref(), Some("p/m"));
         assert_eq!(m.parts.len(), 2);
         match &m.parts[0] {
-            PartView::Reasoning { text } => assert_eq!(text, "thinking..."),
+            PartView::Reasoning { text, .. } => assert_eq!(text, "thinking..."),
             other => panic!("expected reasoning, got {other:?}"),
         }
         match &m.parts[1] {
-            PartView::Text { text } => assert_eq!(text, "Hello, world"),
+            PartView::Text { text, .. } => assert_eq!(text, "Hello, world"),
             other => panic!("expected text, got {other:?}"),
         }
 
@@ -1253,6 +1411,40 @@ mod tests {
     }
 
     #[test]
+    fn compaction_history_message_renders_summary() {
+        // Real 2.6.7 shape: `type: "compaction"`, empty content, the whole
+        // summary in `summary` — it must show up in the chat as a system
+        // message, not be silently dropped.
+        let mut st = FeedState::new();
+        let messages: Vec<Message> = vec![
+            serde_json::from_value(json!({
+                "id": "msg_c", "type": "compaction", "time": {"created": 2},
+                "status": "completed", "reason": "manual", "content": [],
+                "summary": "## Objective\n- ship the app\n"
+            }))
+            .unwrap(),
+            // contentless compaction (still running / failed) is dropped
+            serde_json::from_value(json!({
+                "id": "msg_c2", "type": "compaction", "time": {"created": 3},
+                "status": "pending", "content": []
+            }))
+            .unwrap(),
+        ];
+        st.load_history(&messages);
+        assert_eq!(st.feed.messages.len(), 1);
+        let m = &st.feed.messages[0];
+        assert_eq!(m.role, Role::System);
+        match (&m.parts[0], &m.parts[1]) {
+            (PartView::Notice { text }, PartView::Text { text: body, truncated }) => {
+                assert_eq!(text, "context summary");
+                assert_eq!(body, "## Objective\n- ship the app\n");
+                assert!(!truncated);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn agent_switch_notice_survives_missing_previous() {
         let m: Message = serde_json::from_value(json!({
             "id": "m", "type": "agent-switched", "time": {"created": 1},
@@ -1347,7 +1539,7 @@ mod tests {
         assert_eq!(st.feed.messages.len(), 2);
         assert_eq!(st.feed.messages[0].role, Role::User);
         match &st.feed.messages[0].parts[0] {
-            PartView::Text { text } => assert_eq!(text, "do the thing"),
+            PartView::Text { text, .. } => assert_eq!(text, "do the thing"),
             other => panic!("{other:?}"),
         }
         let a = &st.feed.messages[1];
@@ -1484,10 +1676,73 @@ mod tests {
     #[test]
     fn tool_output_preview_allows_long_output() {
         let data = serde_json::json!({"content": [{"type": "text", "text": "o".repeat(2500)}]});
-        let out = tool_output_preview(&data).unwrap();
+        let (out, truncated) = tool_output_preview(&data);
+        let out = out.unwrap();
         // 2000 chars + ellipsis — long enough to be readable, capped for QML.
         assert_eq!(out.chars().count(), 2001);
         assert!(out.ends_with('…'));
+        assert!(truncated);
+    }
+
+    #[test]
+    fn delta_tracking_defers_to_structural() {
+        let mut st = FeedState::new();
+        // Simulate a baseline already being published (fresh feeds demand
+        // a full one first).
+        st.feed.structural_dirty = false;
+        st.mark_changed(3);
+        assert!(st.feed.changed.contains(&3));
+        // A structural change supersedes pending deltas.
+        st.mark_structural();
+        assert!(st.feed.changed.is_empty());
+        assert!(st.feed.structural_dirty);
+        // Deltas recorded while a full publish is pending are pointless.
+        st.mark_changed(1);
+        assert!(st.feed.changed.is_empty());
+    }
+
+    #[test]
+    fn summarize_tool_input_collapses_multiline_commands() {
+        let raw = serde_json::json!({
+            "command": "for i in 1 2; do\n    echo $i\n  sleep 1\ndone"
+        })
+        .to_string();
+        assert_eq!(summarize_tool_input(&raw), "for i in 1 2; do echo $i sleep 1 done");
+    }
+
+    #[test]
+    fn long_history_reasoning_is_capped_and_flagged() {
+        let part = serde_json::json!({"type": "reasoning", "text": "x".repeat(2501)});
+        match part_view_from_json(&part) {
+            PartView::Reasoning { text, truncated } => {
+                assert!(truncated);
+                assert_eq!(text.chars().count(), 2501); // 2500 + ellipsis
+                assert!(text.ends_with('…'));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // One under the cap: unchanged and unflagged.
+        let short = serde_json::json!({"type": "reasoning", "text": "x".repeat(2000)});
+        match part_view_from_json(&short) {
+            PartView::Reasoning { text, truncated } => {
+                assert!(!truncated);
+                assert_eq!(text.chars().count(), 2000);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn full_part_text_is_uncapped() {
+        let big = "y".repeat(9000);
+        let reasoning = serde_json::json!({"type": "reasoning", "text": big});
+        assert_eq!(full_part_text(&reasoning).as_deref(), Some(big.as_str()));
+        let tool = serde_json::json!({"type": "tool",
+            "state": {"output": [{"type": "text", "text": big}]}});
+        assert_eq!(full_part_text(&tool).as_deref(), Some(big.as_str()));
+        // Non-text parts carry nothing to load.
+        let marker = serde_json::json!({"type": "model-switched"});
+        assert_eq!(full_part_text(&marker), None);
     }
 
     #[test]

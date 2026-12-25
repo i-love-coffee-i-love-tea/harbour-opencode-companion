@@ -165,6 +165,10 @@ pub struct Message {
     pub kind: String,
     #[serde(default)]
     pub text: Option<String>,
+    /// `compaction` messages only: the generated context summary. It lives
+    /// in this field — the message's `content` is empty.
+    #[serde(default)]
+    pub summary: Option<String>,
     #[serde(default)]
     pub time: Option<MessageTime>,
     #[serde(default)]

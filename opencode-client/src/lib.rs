@@ -14,7 +14,7 @@ pub mod stats;
 pub mod types;
 
 pub use client::Client;
-pub use feed::{Feed, FeedState};
+pub use feed::{full_part_text, Feed, FeedState};
 pub use json::nested_payload;
 pub use settings::Settings;
 pub use types::{EventEnvelope, Message, ServerInfo, Session};
