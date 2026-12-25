@@ -84,7 +84,7 @@
 
 - QR code pairing and camera-based connection setup.
 - Session statistics with an activity heatmap, cost/token details, and tool reliability charts.
-- Sailfish Secret Store password storage with a settings-file fallback.
+- Sailfish Secret Store password storage.
 
 ### Changed
 

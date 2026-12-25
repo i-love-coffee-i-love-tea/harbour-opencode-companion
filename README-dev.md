@@ -36,9 +36,9 @@ The Sailjail sandbox stays **enabled** with `Permissions=Internet;Camera;Microph
 ## Security notes
 
 - The server password is stored in Sailfish Secret Store as a standalone
-  device-lock secret. Settings use the Sailjail-qualified
-  `org.gobuki/harbour-opencode-companion` directory. A `0600` password
-  fallback is used when Secret Store cannot save the password. The password
+  device-lock secret and is never written to the settings file. Settings
+  (server address + username only) use the Sailjail-qualified
+  `org.gobuki/harbour-opencode-companion` directory. The password
   is never logged or hardcoded.
 - The connection is plain HTTP on the LAN — the opencode server does not
   serve TLS itself. Do not expose it beyond your LAN.

@@ -23,8 +23,9 @@
       <li>Processes view: running subagents, tap to open their session</li>
     </ul>
     <p>
-      The server address and password are entered once in the app and
-      stored locally with mode 0600. The connection stays on your LAN.
+      The server address is entered once in the app and stored locally with
+      mode 0600; the password is kept in Sailfish Secret Store. The connection
+      stays on your LAN.
     </p>
   </description>
   <launchable type="desktop-id">harbour-opencode-companion.desktop</launchable>
@@ -99,7 +100,7 @@
         <ul>
           <li>Scan a QR code to pair with an opencode server.</li>
           <li>View activity, token, cost, model, and tool reliability statistics.</li>
-          <li>Store the server password in Sailfish Secret Store with a settings fallback.</li>
+          <li>Store the server password in Sailfish Secret Store.</li>
           <li>Improve new-session project selection.</li>
         </ul>
       </description>

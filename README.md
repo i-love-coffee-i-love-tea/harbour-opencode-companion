@@ -11,9 +11,7 @@ prompts are shared between the terminal CLI and the phone.
 The app runs inside Sailjail. It asks for three permissions — and only those:
 
 - **Internet** — to reach the `opencode serve` instance on your LAN (WiFi).
-- **Secrets** — to store the server password in Sailfish Secret Store. A
-  `0600` copy in the app's settings file is the fallback when the store is
-  unavailable.
+- **Secrets** — to store the server password in Sailfish Secret Store.
 - **Camera** — only for **Scan QR code**, to read the pairing QR code from
   `opencode pair`.
 
