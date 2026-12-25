@@ -74,14 +74,25 @@ struct State {
     /// Model list was fetched for this project directory (refresh only when
     /// the session's directory changes).
     models_dir: Option<String>,
+    /// A content event changed the feed; the serialized feed is published
+    /// at most every `FEED_COALESCE` — text deltas arrive in bursts and
+    /// serializing the whole feed per delta was the main worker-side cost
+    /// while the agent streams.
+    feed_dirty: bool,
+    /// When the feed was last published (drives the coalescing window).
+    last_publish: Option<Instant>,
 }
 
 const SESSION_REFRESH: Duration = Duration::from_secs(2);
-const CMD_TICK: Duration = Duration::from_millis(200);
+const CMD_TICK: Duration = Duration::from_millis(100);
 /// Pending dialogs block the agent, so they are refetched periodically
 /// even without any SSE event — a silently dead stream (suspend, half-open
 /// TCP) must never leave a stale dialog on screen.
 const DIALOG_REFRESH: Duration = Duration::from_secs(5);
+/// Minimum spacing between two feed publications while content events
+/// stream in (text deltas). The QML poll is the real render cadence; this
+/// only bounds how often the worker re-serializes the whole feed.
+const FEED_COALESCE: Duration = Duration::from_millis(100);
 
 async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
     let mut st = State::default();
@@ -124,6 +135,18 @@ async fn run(cmds: Arc<Mutex<Vec<Cmd>>>, shared: Arc<Mutex<Shared>>) {
                         .unwrap_or(true);
                 if dialogs_due {
                     st.refresh_dialogs(&shared).await;
+                }
+                // Coalesced feed publication: content events set
+                // `feed_dirty` instead of serializing; this flushes at
+                // most every `FEED_COALESCE`.
+                let publish_due = st.feed_dirty
+                    && st
+                        .last_publish
+                        .map(|t| t.elapsed() >= FEED_COALESCE)
+                        .unwrap_or(true);
+                if publish_due {
+                    st.feed_dirty = false;
+                    st.publish_feed(&shared);
                 }
             }
             Some(msg) = rx.recv() => {
@@ -1041,8 +1064,13 @@ impl State {
                 // summary changes the context size too.)
                 self.stamp_last_tps().await;
                 self.refresh_session_meta(shared).await;
+                // refresh_session_meta just published the settled feed.
+                self.feed_dirty = false;
+            } else {
+                // Content event (text delta, tool update, step lifecycle):
+                // mark dirty; the tick flushes at most every FEED_COALESCE.
+                self.feed_dirty = true;
             }
-            self.publish_feed(shared);
         }
     }
 
@@ -1272,9 +1300,10 @@ impl State {
         });
     }
 
-    fn publish_feed(&self, shared: &Arc<Mutex<Shared>>) {
+    fn publish_feed(&mut self, shared: &Arc<Mutex<Shared>>) {
         let json = serde_json::to_string(&self.feed.feed).unwrap_or_else(|_| "{\"messages\":[]}".into());
         let busy = self.feed.feed.busy;
+        self.last_publish = Some(Instant::now());
         set(shared, |s| {
             s.feed_json = json;
             s.feed_version += 1;

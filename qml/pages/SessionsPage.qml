@@ -478,7 +478,14 @@ Page {
                 page.detail = s.detail || ""
                 if (s.sessionsVersion !== page.sessionsVersion) {
                     page.sessionsVersion = s.sessionsVersion
-                    page.sessions = JSON.parse(bridge.sessions_json())
+                    var raw = bridge.sessions_json()
+                    // Only rebuild the list when the content actually
+                    // changed — a no-op refresh (same list, bumped version)
+                    // must not destroy and recreate every delegate.
+                    if (raw !== page.lastSessionsJson) {
+                        page.lastSessionsJson = raw
+                        page.sessions = JSON.parse(raw)
+                    }
                 }
                 if (page.newDlgShown) {
                     page.projects = JSON.parse(bridge.projects_json())
