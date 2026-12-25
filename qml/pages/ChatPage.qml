@@ -410,6 +410,13 @@ Page {
         return true
     }
 
+    /// Open a tapped link only when it is a web/mail URL — link targets come
+    /// from model output, and the rich-text engine would otherwise hand the
+    /// handler arbitrary schemes (file:, qrc:, data:).
+    function openLink(link) {
+        if (/^(https?:\/\/|mailto:)/i.test(link + "")) Qt.openUrlExternally(link)
+    }
+
     function computeRows(message) {
         var parts = message.parts || []
         var rows = []
@@ -1397,7 +1404,7 @@ Page {
                                 wrapMode: Text.Wrap
                                 color: Theme.primaryColor
                                 font.pixelSize: Theme.fontSizeSmall
-                                onLinkActivated: Qt.openUrlExternally(link)
+                                onLinkActivated: page.openLink(link)
                             }
 
                             // Notice row: system marker (agent/model switch,
@@ -1469,7 +1476,7 @@ Page {
                                         text: MD.mdTableHtml(rowText || "")
                                         color: Theme.primaryColor
                                         font.pixelSize: Theme.fontSizeExtraSmall
-                                        onLinkActivated: Qt.openUrlExternally(link)
+                                        onLinkActivated: page.openLink(link)
                                     }
                                 }
 
@@ -1645,7 +1652,7 @@ Page {
                                         color: Theme.secondaryColor
                                         font.pixelSize: Theme.fontSizeExtraSmall
                                         opacity: page.dimOpacity
-                                        onLinkActivated: Qt.openUrlExternally(link)
+                                        onLinkActivated: page.openLink(link)
                                     }
                                 }
 

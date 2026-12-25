@@ -18,6 +18,7 @@ var DIFF_ADDED = "#5ca05c"
 
 function mdEsc(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
 }
 
 /// Edit-diff lines (server-computed: op " "/"-"/"+") as colored rich
@@ -59,8 +60,24 @@ function mdInline(s) {
     h = h.replace(/__([^_]+)__/g, "<b>$1</b>")
     h = h.replace(/\*([^*\n]+)\*/g, "<i>$1</i>")
     h = h.replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, "$1<i>$2</i>")
-    h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "<a href=\"$2\">$1</a>")
+    h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(m, label, url) {
+        // The URL came out of already-escaped text (quotes as &quot;), so a
+        // raw quote can no longer break the href attribute — but the scheme
+        // must still be a web/mail link, never file:/qrc:/data:.
+        return safeLinkUrl(url) ? "<a href=\"" + url + "\">" + label + "</a>" : label
+    })
     return h
+}
+
+/// Whether a markdown link target is safe to emit into the rich-text
+/// engine: absolute web/mail links only (no `file:`, `qrc:`, `data:` or
+/// other schemes, no quotes/whitespace that could break out of the href
+/// attribute).
+function safeLinkUrl(u) {
+    var s = (u || "") + ""
+    if (s.length === 0) return false
+    return /^(https?:\/\/|mailto:)/i.test(s)
+           && /^[A-Za-z0-9:/.?&;=#%_+@-]+$/.test(s)
 }
 
 // ---- GFM pipe tables -------------------------------------------------------
