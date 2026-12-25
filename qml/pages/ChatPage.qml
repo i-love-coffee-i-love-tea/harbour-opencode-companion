@@ -95,6 +95,10 @@ Page {
     /// tap-to-expand hints.
     readonly property real dimOpacity: 0.7
     readonly property real hintOpacity: 0.85
+    /// Extra bottom air inside chat bubbles: generous padding plus one
+    /// text line of slack for reflowing streamed text (see the bubble).
+    readonly property real bubbleBottomAir: Math.round(Theme.paddingMedium
+                                                        + Theme.fontSizeSmall * 1.35)
 
     // ---- dialog state (permissions / forms) ---------------------------------
     //
@@ -1328,7 +1332,11 @@ Page {
                                   : Theme.horizontalPageMargin
                 y: Theme.paddingMedium
                 width: column.width + 2 * Theme.paddingMedium
-                height: column.height + 2 * Theme.paddingMedium
+                // Extra air below the text (one text line): when a streamed
+                // word wraps, the text grows a line before this box binding
+                // catches up — it used to draw past the border for a frame
+                // and then shift up. The reserved line absorbs that.
+                height: column.height + 2 * Theme.paddingMedium + page.bubbleBottomAir
                 radius: Theme.paddingSmall
                 color: msgItem.isUser ? Theme.rgba(Theme.highlightColor, 0.15)
                                       : "transparent"
@@ -1344,7 +1352,11 @@ Page {
 
                 Column {
                     id: column
+                    // Centred horizontally; lifted by half the extra bottom
+                    // air so the extra space sits all below the text (the
+                    // top edge keeps its normal padding).
                     anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -page.bubbleBottomAir / 2
                     width: msgItem.textWidth - 2 * Theme.paddingMedium
                     spacing: Theme.paddingSmall
                     clip: true
