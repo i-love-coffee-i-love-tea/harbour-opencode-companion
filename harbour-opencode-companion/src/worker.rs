@@ -1146,9 +1146,16 @@ impl State {
                 Vec::new()
             }
         };
-        self.feed.set_dialogs(permissions, forms);
-        self.feed.set_jobs(jobs);
-        self.publish_feed(shared);
+        // The periodic refetch runs every DIALOG_REFRESH even while idle.
+        // Publishing unconditionally bumped `feed_version` every few seconds,
+        // which made the chat poll re-apply the feed and (when stuck to the
+        // bottom) snap the list to the end mid-fling — the "scrolls on
+        // chunks" regression. Only publish when the lists really changed.
+        let mut changed = self.feed.set_dialogs(permissions, forms);
+        changed |= self.feed.set_jobs(jobs);
+        if changed {
+            self.publish_feed(shared);
+        }
     }
 
     /// Fetch the session's project directory, primary agent, current model

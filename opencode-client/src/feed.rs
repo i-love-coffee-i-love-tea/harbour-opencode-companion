@@ -428,15 +428,21 @@ impl FeedState {
 
     /// Replace the pending dialog lists (permissions / forms) with freshly
     /// fetched server state. Called on session open and after every
-    /// `permission.*` / `form.*` event or reply.
-    pub fn set_dialogs(&mut self, permissions: Vec<serde_json::Value>, forms: Vec<serde_json::Value>) {
+    /// `permission.*` / `form.*` event or reply. Returns whether the lists
+    /// actually changed, so the periodic refetch can skip a no-op publish.
+    pub fn set_dialogs(&mut self, permissions: Vec<serde_json::Value>, forms: Vec<serde_json::Value>) -> bool {
+        let changed = self.feed.permissions != permissions || self.feed.forms != forms;
         self.feed.permissions = permissions;
         self.feed.forms = forms;
+        changed
     }
 
     /// Replace the running-jobs list with freshly fetched server state.
-    pub fn set_jobs(&mut self, jobs: Vec<serde_json::Value>) {
+    /// Returns whether the list actually changed (see `set_dialogs`).
+    pub fn set_jobs(&mut self, jobs: Vec<serde_json::Value>) -> bool {
+        let changed = self.feed.jobs != jobs;
         self.feed.jobs = jobs;
+        changed
     }
 
     /// Record the session's project directory, current context size, primary
