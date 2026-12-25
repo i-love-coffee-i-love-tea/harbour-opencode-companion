@@ -229,7 +229,12 @@ jobs:
     # openrepos.net has been down for weeks (as of 2026-12), so the upload
     # is off by default. To re-enable once it is back: set the repository
     # variable OPENREPOS_PUBLISH to "true" (plus the two secrets).
-    if: ${{ vars.OPENREPOS_PUBLISH == 'true' && secrets.OPENREPOS_USERNAME != '' && secrets.OPENREPOS_PASSWORD != '' }}
+    # The `secrets` context is NOT available in a job-level `if` — GitHub
+    # rejects the whole file there with "Unrecognized named-value:
+    # 'secrets'" (zero jobs, "workflow file issue"). So only the repo
+    # variable gates the job; the upload step re-checks the secrets and
+    # skips cleanly when they are missing.
+    if: ${{ vars.OPENREPOS_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download built RPM
@@ -262,6 +267,10 @@ jobs:
           OPENREPOS_USERNAME: ${{ secrets.OPENREPOS_USERNAME }}
           OPENREPOS_PASSWORD: ${{ secrets.OPENREPOS_PASSWORD }}
         run: |
+          if [ -z "$OPENREPOS_USERNAME" ] || [ -z "$OPENREPOS_PASSWORD" ]; then
+            echo "::warning ::OPENREPOS_USERNAME or OPENREPOS_PASSWORD secret is not configured. Skipping OpenRepos upload."
+            exit 0
+          fi
           for RPM in ./dist/*.aarch64.rpm ./dist/*.armv7hl.rpm ./dist/*.i486.rpm; do
             if [ ! -f "$RPM" ]; then
               echo "::warning ::$RPM not found, skipping"
