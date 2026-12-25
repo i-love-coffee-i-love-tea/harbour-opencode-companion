@@ -8,6 +8,30 @@ Page {
     property var sessions: []
     property int sessionsVersion: -1
     property string detail: ""
+    /// Raw session-list JSON last applied to `sessions` — the poll only
+    /// reassigns the model when the content actually changed, so a no-op
+    /// refresh (same list, bumped version) does not rebuild every delegate.
+    property string lastSessionsJson: ""
+    /// Search: case-insensitive substring over title / directory / model.
+    /// Empty = show everything. Toggled from the pull-down menu.
+    property string searchTerm: ""
+    property bool searchVisible: false
+
+    /// The sessions matching `searchTerm` (title, directory or model).
+    /// Empty term = the full list. Re-evaluated by the ListView model
+    /// binding whenever `sessions` or `searchTerm` changes.
+    function filteredSessions() {
+        var term = page.searchTerm.trim().toLowerCase()
+        if (term.length === 0) return page.sessions
+        var out = []
+        for (var i = 0; i < page.sessions.length; i++) {
+            var s = page.sessions[i]
+            var hay = ((s.title || "") + " " + (s.directory || "") + " "
+                       + (s.model || "")).toLowerCase()
+            if (hay.indexOf(term) >= 0) out.push(s)
+        }
+        return out
+    }
     /// Single dim level for secondary content on this page (audit: no
     /// scattered opacity magic numbers).
     readonly property real dimOpacity: 0.7
@@ -138,12 +162,64 @@ Page {
                 title: qsTr("Sessions")
                 description: page.detail
             }
+
+            // Search field (toggled from the pull-down menu). Filters the
+            // list by title / directory / model as you type.
+            Row {
+                width: parent.width
+                visible: page.searchVisible
+                spacing: 0
+
+                TextField {
+                    id: searchField
+                    width: parent.width - clearButton.width
+                    placeholderText: qsTr("Search sessions")
+                    text: page.searchTerm
+                    onTextChanged: page.searchTerm = text
+                    EnterKey.onClicked: listView.focus = true
+                }
+
+                Item {
+                    id: clearButton
+                    width: Theme.itemSizeSmall
+                    height: Theme.itemSizeSmall
+
+                    Label {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "✕"
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                page.searchTerm = ""
+                                searchField.text = ""
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         PullDownMenu {
             MenuItem {
                 text: qsTr("New session")
                 onClicked: page.openNewSession()
+            }
+            MenuItem {
+                text: qsTr("Search")
+                checkable: true
+                checked: page.searchVisible
+                onClicked: {
+                    page.searchVisible = !page.searchVisible
+                    if (!page.searchVisible) {
+                        page.searchTerm = ""
+                        searchField.text = ""
+                    }
+                }
             }
             MenuItem {
                 text: qsTr("Saved permissions")
@@ -173,7 +249,7 @@ Page {
         }
 
         // JS array of session objects; the delegate reads `modelData`.
-        model: page.sessions
+        model: page.filteredSessions()
 
         delegate: ListItem {
             id: item
@@ -265,9 +341,11 @@ Page {
         footer: Label {
             width: listView.width
             height: visible ? implicitHeight : 0
-            visible: page.sessions.length === 0
+            visible: page.filteredSessions().length === 0
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("No sessions yet. Start one from the computer, or open a\nchat and send a message.")
+            text: page.searchTerm.trim().length > 0
+                    ? qsTr("No sessions match “%1”.").arg(page.searchTerm.trim())
+                    : qsTr("No sessions yet. Start one from the computer, or open a\nchat and send a message.")
             color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeSmall
             wrapMode: Text.Wrap
