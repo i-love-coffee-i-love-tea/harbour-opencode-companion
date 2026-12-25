@@ -3,7 +3,7 @@ members = ["opencode-client", "harbour-opencode-companion", "vendor/sailors"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 
 # Dependency versions are pinned to crates that compile with the Sailfish OS
 # 5.1 SDK toolchain (rustc 1.75). Do not bump without re-checking MSRV:

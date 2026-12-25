@@ -1,5 +1,24 @@
 # harbour-opencode-companion changelog
 
+* Fri Dec 25 2026 gobuki <github.com@gobuki.org> 0.2.2-1
+- Session search: filter the session list by title, directory or model.
+- "Background" action in the chat: move the session's active foreground
+- A loading indicator while a long session's history is being fetched, so
+- Expanding a long reasoning block or tool output now fetches the full
+- Compaction summaries show up in the chat: the server delivers them as a
+- Translations load again (and English finally has a catalogue of its
+- Tool rows now show what the call targets (file path, command) directly
+- Opening a chat no longer flickers between loading and content: the
+- Long chats scroll as fast as short ones: committed messages cache their
+- Tapping a session could briefly show the previously open session: the
+- Switching to an unavailable model no longer fails silently — the reason
+- The session list no longer fails to load with "Page loading failed": the
+- Chat scrolling is smooth again: the periodic feed refetch no longer
+- Chat turns no longer break apart into a wall of per-step boxes: an
+- Performance: the feed is published coalesced (at most every 100 ms while
+- Chat activity now groups like the opencode TUI: runs of tool and
+- The "Background" action only appears for running shell-style commands;
+
 * Wed Dec 23 2026 gobuki <github.com@gobuki.org> 0.2.1-1
 - Translation support (Qt linguist pipeline) with a full German catalogue.
 - Consistent theme colors and dim levels across all pages.
