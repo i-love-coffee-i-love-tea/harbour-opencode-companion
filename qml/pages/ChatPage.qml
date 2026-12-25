@@ -2278,7 +2278,13 @@ Page {
                 page.permBusy = false
             }
             page.syncDialogs()
-            if (page.stickToBottom) {
+            // Do not yank the list to the end while the user is mid-fling or
+            // mid-drag: `stickToBottom` only updates on movementEnded, so it
+            // is still true during a fling that started at the bottom. Without
+            // this gate every feed publish snapped the fling back to the end —
+            // the "scrolls on chunks" feel. The fling completes, then
+            // movementEnded re-evaluates stickToBottom.
+            if (page.stickToBottom && !listView.moving) {
                 scrollTimer.restart()
             }
         }
