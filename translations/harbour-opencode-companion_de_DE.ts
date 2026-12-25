@@ -125,17 +125,17 @@
 <context>
     <name>ChatPage</name>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="191"/>
+        <location filename="../qml/pages/ChatPage.qml" line="207"/>
         <source>command</source>
         <translation>Befehl</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="198"/>
+        <location filename="../qml/pages/ChatPage.qml" line="214"/>
         <source>running: %1</source>
         <translation>läuft: %1</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/pages/ChatPage.qml" line="199"/>
+        <location filename="../qml/pages/ChatPage.qml" line="215"/>
         <source>%n command</source>
         <translation>
             <numerusform>1 Befehl</numerusform>
@@ -143,7 +143,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/pages/ChatPage.qml" line="200"/>
+        <location filename="../qml/pages/ChatPage.qml" line="216"/>
         <source>%n thought</source>
         <translation>
             <numerusform>1 Gedanke</numerusform>
@@ -151,33 +151,33 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="657"/>
+        <location filename="../qml/pages/ChatPage.qml" line="678"/>
         <source>Or type your own answer</source>
         <translation>Oder eigene Antwort eingeben</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="708"/>
-        <location filename="../qml/pages/ChatPage.qml" line="724"/>
+        <location filename="../qml/pages/ChatPage.qml" line="729"/>
+        <location filename="../qml/pages/ChatPage.qml" line="745"/>
         <source>Required: %1</source>
         <translation>Pflichtfeld: %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="717"/>
+        <location filename="../qml/pages/ChatPage.qml" line="738"/>
         <source>Not a number: %1</source>
         <translation>Keine Zahl: %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="768"/>
+        <location filename="../qml/pages/ChatPage.qml" line="789"/>
         <source>Chat</source>
         <translation>Chat</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="770"/>
+        <location filename="../qml/pages/ChatPage.qml" line="791"/>
         <source>working…</source>
         <translation>arbeitet…</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/pages/ChatPage.qml" line="771"/>
+        <location filename="../qml/pages/ChatPage.qml" line="792"/>
         <source>%n message</source>
         <translation>
             <numerusform>1 Nachricht</numerusform>
@@ -185,209 +185,214 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="828"/>
+        <location filename="../qml/pages/ChatPage.qml" line="849"/>
         <source>context %1%</source>
         <translation>Kontext %1 %</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="841"/>
+        <location filename="../qml/pages/ChatPage.qml" line="862"/>
         <source>compacts at %1</source>
         <translation>kompaktifiziert bei %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="843"/>
+        <location filename="../qml/pages/ChatPage.qml" line="864"/>
         <source>%1× compacted</source>
         <translation>%1× komprimiert</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="865"/>
+        <location filename="../qml/pages/ChatPage.qml" line="886"/>
         <source>Compact</source>
         <translation>Komprimieren</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="879"/>
+        <location filename="../qml/pages/ChatPage.qml" line="900"/>
         <source>Changes</source>
         <translation>Änderungen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1155"/>
-        <location filename="../qml/pages/ChatPage.qml" line="1187"/>
-        <location filename="../qml/pages/ChatPage.qml" line="1283"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1195"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1227"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1323"/>
         <source>tap to hide</source>
         <translation>tippen zum Ausblenden</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1155"/>
-        <location filename="../qml/pages/ChatPage.qml" line="1187"/>
-        <location filename="../qml/pages/ChatPage.qml" line="1283"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1195"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1227"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1323"/>
         <source>tap to show</source>
         <translation>tippen zum Anzeigen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1185"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1225"/>
         <source>reasoning  ·  %1</source>
         <translation>Überlegung  ·  %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1490"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1530"/>
         <source>Agent is working…</source>
         <translation>Agent arbeitet…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1490"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1530"/>
         <source>Message</source>
         <translation>Nachricht</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1617"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1657"/>
         <source>Permission needed — tap to answer</source>
         <translation>Erlaubnis erforderlich — tippen zum Antworten</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1619"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1659"/>
         <source>Question pending: %1</source>
         <translation>Offene Frage: %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1620"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1660"/>
         <source>tap to answer</source>
         <translation>tippen zum Antworten</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1650"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1690"/>
         <source>window</source>
         <translation>Fenster</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1650"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1690"/>
         <source>%1 / %2 tokens</source>
         <translation>%1 / %2 Tokens</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1652"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1692"/>
         <source>compaction</source>
         <translation>Komprimierung</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1653"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1693"/>
         <source>triggers at %1, reserve %2</source>
         <translation>löst bei %1 aus, Reserve %2</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1655"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1695"/>
         <source>compacted</source>
         <translation>komprimiert</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1657"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1697"/>
         <source>%1 times</source>
         <translation>%1 Mal</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1657"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1697"/>
         <source>not yet</source>
         <translation>noch nicht</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1659"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1699"/>
         <source>estimated total</source>
         <translation>geschätztes Gesamt</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1659"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1699"/>
         <source>%1 tokens</source>
         <translation>%1 Tokens</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1662"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1702"/>
         <source>cache (session)</source>
         <translation>Cache (Sitzung)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1663"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1703"/>
         <source>%1 input, %2 cache read</source>
         <translation>%1 Input, %2 Cache-Read</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1666"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1706"/>
         <source>cache misses</source>
         <translation>Cache-Misses</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1668"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1708"/>
         <source>last step</source>
         <translation>letzter Schritt</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1669"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1709"/>
         <source>%1 output, %2 reasoning tokens</source>
         <translation>%1 Output, %2 Reasoning-Tokens</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1672"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1712"/>
         <source>model</source>
         <translation>Modell</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1682"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1722"/>
         <source>Context usage</source>
         <translation>Kontextnutzung</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1683"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1723"/>
         <source>Refresh</source>
         <translation>Aktualisieren</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1730"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1770"/>
         <source>Permission needed</source>
         <translation>Erlaubnis erforderlich</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1744"/>
-        <location filename="../qml/pages/ChatPage.qml" line="1745"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1784"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1785"/>
         <source>action</source>
         <translation>Aktion</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1785"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1825"/>
         <source>Reject</source>
         <translation>Ablehnen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1791"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1831"/>
         <source>Allow once</source>
         <translation>Einmal erlauben</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1797"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1837"/>
         <source>Always allow</source>
         <translation>Immer erlauben</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="1831"/>
+        <location filename="../qml/pages/ChatPage.qml" line="1871"/>
         <source>Question</source>
         <translation>Frage</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="2001"/>
+        <location filename="../qml/pages/ChatPage.qml" line="2041"/>
         <source>Answered outside the phone</source>
         <translation>Außerhalb des Telefons beantwortet</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="2026"/>
+        <location filename="../qml/pages/ChatPage.qml" line="2066"/>
         <source>Submit</source>
         <translation>Absenden</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="2032"/>
+        <location filename="../qml/pages/ChatPage.qml" line="2072"/>
         <source>Cancel question</source>
         <translation>Frage abbrechen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ChatPage.qml" line="2071"/>
+        <location filename="../qml/pages/ChatPage.qml" line="2111"/>
         <source>Model</source>
         <translation>Modell</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/ChatPage.qml" line="918"/>
+        <source>Background</source>
+        <translation>Hintergrund</translation>
     </message>
 </context>
 <context>
@@ -622,7 +627,7 @@
         <location filename="../qml/pages/PermissionsPage.qml" line="140"/>
         <source>No rules saved yet. &quot;Always allow&quot; answers from the
 permission dialog are remembered here.</source>
-        <translation>Noch keine Regeln gespeichert. Antworten vom Typ "Immer erlauben"
+        <translation>Noch keine Regeln gespeichert. Antworten vom Typ &quot;Immer erlauben&quot;
 aus dem Erlaubnis-Dialog werden hier gespeichert.</translation>
     </message>
     <message>
@@ -649,17 +654,17 @@ aus dem Erlaubnis-Dialog werden hier gespeichert.</translation>
 <context>
     <name>ProcessesPage</name>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="100"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="104"/>
         <source>Processes</source>
         <translation>Prozesse</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="101"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="105"/>
         <source>nothing running</source>
         <translation>nichts läuft</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/pages/ProcessesPage.qml" line="102"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="106"/>
         <source>%n running</source>
         <translation>
             <numerusform>1 läuft</numerusform>
@@ -667,32 +672,32 @@ aus dem Erlaubnis-Dialog werden hier gespeichert.</translation>
         </translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="210"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="214"/>
         <source>agent: %1</source>
         <translation>Agent: %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="213"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="217"/>
         <source>in %1</source>
         <translation>in %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="232"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="236"/>
         <source>No shells or subagents are running right now.</source>
         <translation>Gerade laufen keine Shells oder Subagents.</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="244"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="248"/>
         <source>Shell output</source>
         <translation>Shell-Ausgabe</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="245"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="249"/>
         <source>Close</source>
         <translation>Schließen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProcessesPage.qml" line="267"/>
+        <location filename="../qml/pages/ProcessesPage.qml" line="271"/>
         <source>loading…</source>
         <translation>lädt…</translation>
     </message>
@@ -700,95 +705,110 @@ aus dem Erlaubnis-Dialog werden hier gespeichert.</translation>
 <context>
     <name>SessionsPage</name>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="138"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="162"/>
         <source>Sessions</source>
         <translation>Sitzungen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="145"/>
-        <location filename="../qml/pages/SessionsPage.qml" line="331"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="209"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="409"/>
         <source>New session</source>
         <translation>Neue Sitzung</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="149"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="225"/>
         <source>Saved permissions</source>
         <translation>Gespeicherte Erlaubnisse</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="155"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="231"/>
         <source>Refresh</source>
         <translation>Aktualisieren</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="159"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="235"/>
         <source>Statistics</source>
         <translation>Statistiken</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="163"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="239"/>
         <source>Automations</source>
         <translation>Automatisierungen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="167"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="243"/>
         <source>Disconnect</source>
         <translation>Trennen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="191"/>
-        <location filename="../qml/pages/SessionsPage.qml" line="291"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="267"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="369"/>
         <source>Rename</source>
         <translation>Umbenennen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="195"/>
-        <location filename="../qml/pages/SessionsPage.qml" line="198"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="271"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="274"/>
         <source>Delete</source>
         <translation>Löschen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="243"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="319"/>
         <source>agent working</source>
         <translation>Agent arbeitet</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="270"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="348"/>
         <source>No sessions yet. Start one from the computer, or open a
 chat and send a message.</source>
         <translation>Noch keine Sitzungen. Starte eine vom Rechner aus oder öffne
 einen Chat und sende eine Nachricht.</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="290"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="368"/>
         <source>Rename session</source>
         <translation>Sitzung umbenennen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="292"/>
-        <location filename="../qml/pages/SessionsPage.qml" line="333"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="370"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="411"/>
         <source>Cancel</source>
         <translation>Abbrechen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="299"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="377"/>
         <source>Title</source>
         <translation>Titel</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="300"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="378"/>
         <source>Session title</source>
         <translation>Sitzungstitel</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="332"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="410"/>
         <source>Create</source>
         <translation>Erstellen</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SessionsPage.qml" line="381"/>
+        <location filename="../qml/pages/SessionsPage.qml" line="459"/>
         <source>No projects known to the server.</source>
         <translation>Dem Server sind keine Projekte bekannt.</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SessionsPage.qml" line="213"/>
+        <source>Search</source>
+        <translation>Suchen</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SessionsPage.qml" line="176"/>
+        <source>Search sessions</source>
+        <translation>Sitzungen durchsuchen</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SessionsPage.qml" line="347"/>
+        <source>No sessions match “%1”.</source>
+        <translation>Keine Sitzungen gefunden für „%1“.</translation>
     </message>
 </context>
 <context>
