@@ -13,4 +13,5 @@ CODEC = UTF-8
 # lupdate 5.6 expands neither globs nor $$files() reliably in SOURCES, so
 # let qmake's $$system() enumerate the tree (relative to this .pro file).
 SOURCES = $$system(find qml -type f)
-TRANSLATIONS = translations/harbour-opencode-companion_de_DE.ts
+TRANSLATIONS = translations/harbour-opencode-companion_de_DE.ts \
+               translations/harbour-opencode-companion_en.ts

@@ -113,20 +113,24 @@ cpp! {{
     #include <QtCore/QLocale>
     #include <QtCore/QTranslator>
 
-    /// Load `<dir>/<locale>.qm` (full locale first, then bare language) and
-    /// install it, parented to the application object so its lifetime exactly
-    /// matches what QCoreApplication requires. Missing catalogues are fine:
-    /// qsTr() then just returns the English source strings.
+    /// Load the catalogue the RPM ships for the current locale and install
+    /// it, parented to the application object so its lifetime exactly matches
+    /// what QCoreApplication requires. The catalogues are installed under
+    /// their full lrelease names (`harbour-opencode-companion_<locale>.qm`),
+    /// so the loader uses that prefix and tries the full locale first, then
+    /// the bare language. Missing catalogues are fine: qsTr() then just
+    /// returns the English source strings.
     static void installTranslations(const QString &dir)
     {
         QCoreApplication *app = QCoreApplication::instance();
         if (!app)
             return;
         const QString locale = QLocale::system().name();      // e.g. "de_DE"
-        const QString language = locale.section('-', 0, 0);   // e.g. "de"
+        const QString language = locale.section('_', 0, 0);   // e.g. "de"
+        const QString prefix = QStringLiteral("harbour-opencode-companion_");
         QTranslator *translator = new QTranslator(app);
-        if (translator->load(dir + QLatin1Char('/') + locale + QStringLiteral(".qm"))
-            || translator->load(dir + QLatin1Char('/') + language + QStringLiteral(".qm"))) {
+        if (translator->load(dir + QLatin1Char('/') + prefix + locale + QStringLiteral(".qm"))
+            || translator->load(dir + QLatin1Char('/') + prefix + language + QStringLiteral(".qm"))) {
             app->installTranslator(translator);
         } else {
             delete translator;
