@@ -16,6 +16,22 @@ Page {
                           permissions: [], forms: [], jobs: [], agent: null,
                           model: null, models: [] })
     property int feedVersion: -1
+    /// An `open_session` for this page's sessionId is in flight (or the
+    /// worker's current session differs and we are re-asserting it). While
+    /// true the poll does not re-send `open_session`; it clears once the
+    /// worker's `current` matches this page's `sessionId`.
+    property bool reopenPending: false
+
+    /// Re-assert this page's session on the worker. Called when the page
+    /// becomes active and from the poll whenever the worker's current
+    /// session is not this one (e.g. the user came back from another
+    /// chat). Guarded by `reopenPending` so it fires at most once per
+    /// divergence.
+    function ensureCurrent() {
+        if (page.sessionId.length === 0 || page.reopenPending) return
+        page.reopenPending = true
+        bridge.open_session(page.sessionId)
+    }
 
     /// Context-window usage of the open session (`…/context/usage`),
     /// rendered as a meter under the header; null until the first result
@@ -312,19 +328,24 @@ Page {
 
     Component.onCompleted: {
         if (sessionId.length > 0) {
+            page.reopenPending = true
             bridge.open_session(sessionId)
         }
     }
 
     onSessionIdChanged: {
         if (sessionId.length > 0) {
+            page.reopenPending = true
             bridge.open_session(sessionId)
         }
     }
 
     // Coming back from the cover / a backgrounded state: the SSE stream may
     // have died while the app was suspended, so pull the pending dialogs
-    // (and therefore any dialog answered on the desktop) again.
+    // (and therefore any dialog answered on the desktop) again. Re-opening
+    // this page's session if another chat took over is handled by the poll
+    // timer (it re-asserts whenever `current` differs) — not here, so that
+    // closing a dialog does not refetch the whole history.
     onStatusChanged: {
         if (status === PageStatus.Active && sessionId.length > 0) {
             bridge.refresh_dialogs()
@@ -2207,6 +2228,15 @@ Page {
                 return
             }
             page.currentTitle = s.currentTitle || ""
+            // Keep this page's session asserted on the worker. While the
+            // worker's current differs (open_session in flight, or another
+            // chat took over while this page was covered), re-assert at
+            // most once; clear the guard once they match again.
+            if (s.current === page.sessionId) {
+                page.reopenPending = false
+            } else if (page.status === PageStatus.Active) {
+                page.ensureCurrent()
+            }
             if (s.contextUsageVersion !== page.usageVersion) {
                 page.usageVersion = s.contextUsageVersion
                 page.loadUsage()
@@ -2224,6 +2254,11 @@ Page {
                             + " head=" + raw.slice(0, 60))
                 return
             }
+            // The feed is the worker's CURRENT session. Until this page's
+            // session is current again (open_session still in flight), keep
+            // the previous content and retry next tick — never render the
+            // previous session's messages under this page.
+            if (s.current !== page.sessionId) return
             page.feedVersion = s.feedVersion
             page.feed = feed
             page.modeBusy = false

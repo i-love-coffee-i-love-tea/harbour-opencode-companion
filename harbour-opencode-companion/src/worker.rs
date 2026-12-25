@@ -253,14 +253,14 @@ impl State {
                 self.client = Some(client.clone());
                 self.feed = FeedState::new();
                 self.current = None;
+                self.feed_dirty = false;
                 set(shared, |s| {
                     s.connection = "connected".into();
                     s.detail = self.detail.clone();
                     s.current.clear();
                     s.current_title.clear();
-                    s.feed_json = String::new();
-                    s.feed_version += 1;
                 });
+                self.publish_feed(shared);
                 self.refresh_sessions(shared).await;
                 self.start_sse(client, tx.clone());
             }
@@ -327,6 +327,7 @@ impl State {
                 self.sessions.clear();
                 self.session_busy.clear();
                 self.feed = FeedState::new();
+                self.feed_dirty = false;
                 self.sessions_dirty = false;
                 set(shared, |s| {
                     s.connection = "disconnected".into();
@@ -336,9 +337,8 @@ impl State {
                     s.busy = false;
                     s.sessions_json = "[]".into();
                     s.sessions_version += 1;
-                    s.feed_json = String::new();
-                    s.feed_version += 1;
                 });
+                self.publish_feed(shared);
             }
             Cmd::RedeemPairing { url } => {
                 self.redeem_pairing(url, shared, tx).await;
@@ -805,11 +805,18 @@ impl State {
         self.current = Some(id.clone());
         self.feed = FeedState::new();
         self.models_dir = None;
+        self.feed_dirty = false;
         self.update_current_from_list(shared);
         set(shared, |s| {
             s.current = id.clone();
             s.open_version += 1;
         });
+        // Publish the now-empty feed right away. The chat page gates its
+        // render on `current === sessionId`; without this bump the previous
+        // session's feed (unchanged version) would still be on screen for
+        // the new page's first poll — the "tapped one session, saw the
+        // previous one" bug.
+        self.publish_feed(shared);
         let Some(client) = self.client.clone() else { return };
         match client.messages(&id).await {
             Ok(messages) => self.feed.load_history(&messages),
@@ -830,14 +837,17 @@ impl State {
     fn close_current(&mut self, shared: &Arc<Mutex<Shared>>) {
         self.current = None;
         self.feed = FeedState::new();
+        self.feed_dirty = false;
         set(shared, |s| {
             s.current.clear();
             s.current_title.clear();
             s.busy = false;
-            s.feed_json = String::new();
-            s.feed_version += 1;
             s.open_version += 1;
         });
+        // Publish the empty feed (valid JSON + version bump) instead of an
+        // empty string — QML parses it cleanly instead of logging a parse
+        // error on every poll while no session is open.
+        self.publish_feed(shared);
     }
 
     /// `projectID` of the current session, resolved from the last session

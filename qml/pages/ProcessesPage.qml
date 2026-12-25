@@ -64,7 +64,11 @@ Page {
             page.nowMs = Date.now()
             try {
                 var s = JSON.parse(bridge.status_json())
-                if (s.feedVersion !== page.feedVersion) {
+                // The feed is the worker's CURRENT session; only consume it
+                // while it belongs to this page's session (otherwise a
+                // session switch would briefly show the other session's
+                // jobs here).
+                if (s.feedVersion !== page.feedVersion && s.current === page.sessionId) {
                     page.feedVersion = s.feedVersion
                     page.feed = JSON.parse(bridge.feed_json())
                 }
