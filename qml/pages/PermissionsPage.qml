@@ -152,7 +152,7 @@ Page {
 
                 BusyIndicator {
                     running: visible
-                    size: BusyIndicatorSize.small
+                    size: BusyIndicatorSize.Small
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
