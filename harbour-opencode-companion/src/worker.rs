@@ -665,6 +665,24 @@ impl State {
                     self.publish_feed(shared);
                 }
             }
+            Cmd::BackgroundSession => {
+                let Some(client) = self.client.clone() else { return };
+                let Some(current) = self.current.clone() else { return };
+                match client.background_session(&current).await {
+                    Ok(()) => {
+                        log::info!("session {current}: foreground tools → background");
+                        // The jobs list is the source of truth for what now
+                        // runs in the background; refetch it so the processes
+                        // view (and the chat's tool rows) update at once.
+                        self.refresh_dialogs(shared).await;
+                    }
+                    Err(e) => {
+                        log::warn!("background {current}: {e}");
+                        self.feed.feed.note = Some(format!("background failed: {e}"));
+                        self.publish_feed(shared);
+                    }
+                }
+            }
             Cmd::ReplyPermission { request_id, decision, message } => {
                 let Some(client) = self.client.clone() else { return };
                 let Some(current) = self.current.clone() else { return };

@@ -31,6 +31,8 @@
 //!   (`projectID` query → `{data: [PermissionSaved.Info]}`)
 //! - `DELETE /api/permission/saved/{id}` — revoke a saved permission
 //! - `POST /api/session/{id}/interrupt`  — stop the running turn
+//! - `POST /api/session/{id}/background` — move active foreground
+//!   backgroundable tools (running shells) into background observation
 //! - `GET  /api/event`                   — SSE event stream
 //! - `GET  /api/session/{id}/permission` — pending permission requests
 //! - `POST /api/session/{id}/permission/{rid}/reply` — `{"decision": …}`
@@ -614,6 +616,18 @@ impl Client {
         }
     }
 
+    /// `POST /api/session/{id}/background` — move the session's active
+    /// foreground backgroundable tools (running shell commands, …) into
+    /// background observation, so the turn stops blocking on them. An
+    /// idle session is a no-op (204). 204 on success.
+    pub async fn background_session(&self, session_id: &str) -> Result<(), String> {
+        self.post_status(
+            &format!("/api/session/{}/background", urlencode(session_id)),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// `GET /api/event` — the live event stream as raw byte chunks.
     ///
     /// The stream is expected to stay open; a dropped connection surfaces as
@@ -1145,6 +1159,23 @@ mod ext_tests {
         let u = rt.block_on(async { c.context_usage("ses_1").await.unwrap() });
         assert_eq!(u["window"]["limit"], 200000);
         assert_eq!(u["window"]["measured"], 145945);
+    }
+
+    #[test]
+    fn background_session_posts_empty_body() {
+        let m = spawn_mock(vec![("/api/session/ses_1/background", 204, "")]);
+        let c = crate::Client::new(format!("http://{}", m.addr), None);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async { c.background_session("ses_1").await.unwrap() });
+        let hits = m.hits.lock().unwrap();
+        let h = hits
+            .iter()
+            .find(|h| h.path == "/api/session/ses_1/background")
+            .unwrap();
+        assert_eq!(h.method, "POST");
+        // The endpoint takes no body; an empty JSON object is fine.
+        let b: serde_json::Value = serde_json::from_str(&h.body).unwrap();
+        assert_eq!(b, serde_json::json!({}));
     }
 
     #[test]

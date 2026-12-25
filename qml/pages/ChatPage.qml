@@ -887,6 +887,25 @@ Page {
                                                   { sessionId: page.sessionId })
                     }
                 }
+
+                // Move the session's active foreground backgroundable tools
+                // (running shell commands) into background observation, so
+                // the turn stops blocking on them (POST …/background). Only
+                // meaningful while the agent is working; an idle request is
+                // a server-side no-op.
+                Label {
+                    text: qsTr("Background")
+                    color: Theme.highlightColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    font.bold: true
+                    opacity: page.feed.busy ? 1.0 : 0.5
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: page.feed.busy
+                        onClicked: bridge.background_session()
+                    }
+                }
             }
 
             // Server-side error / notice; replaced by the next note, cleared

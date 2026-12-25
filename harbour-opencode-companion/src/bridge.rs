@@ -98,6 +98,9 @@ pub enum Cmd {
         directory: String,
     },
     Interrupt,
+    /// Move the session's active foreground backgroundable tools (running
+    /// shell commands) into background observation — `POST …/background`.
+    BackgroundSession,
     /// Answer a pending permission request (`decision`: once|always|reject;
     /// empty `message` = no note attached).
     ReplyPermission {
@@ -295,6 +298,12 @@ pub struct AppBridge {
 
     interrupt: qt_method!(fn interrupt(&self) {
         self.push(Cmd::Interrupt);
+    }),
+
+    /// Move the session's active foreground backgroundable tools (running
+    /// shell commands) into background observation.
+    background_session: qt_method!(fn background_session(&self) {
+        self.push(Cmd::BackgroundSession);
     }),
 
     /// Answer a pending permission request. `decision` is one of
