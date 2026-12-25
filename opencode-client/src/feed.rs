@@ -483,14 +483,27 @@ impl FeedState {
                 self.turn_mid = None;
                 None
             }
-            "session.execution.succeeded" | "session.execution.failed"
-            | "session.execution.interrupted" => {
+            "session.execution.succeeded" | "session.execution.interrupted" => {
                 self.feed.busy = false;
                 self.exec_open = false;
                 self.turn_mid = None;
                 for m in &mut self.feed.messages {
                     m.live = false;
                 }
+                None
+            }
+            // A failed execution carries the reason (e.g. the model the
+            // session was switched to is unavailable: `provider.no-route`).
+            // Surface it as the note banner — without this the turn just
+            // stops and the chat shows no cause.
+            "session.execution.failed" => {
+                self.feed.busy = false;
+                self.exec_open = false;
+                self.turn_mid = None;
+                for m in &mut self.feed.messages {
+                    m.live = false;
+                }
+                self.feed.note = Some(human_error(&ev.data));
                 None
             }
             "session.step.started" => {
@@ -869,8 +882,26 @@ fn part_view_from_json(part: &serde_json::Value) -> PartView {
             })
         }
         other => {
-            log::debug!("feed: unknown history part type {other:?}, showing raw");
-            PartView::Unknown { raw: part.to_string() }
+            // Error-shaped parts (e.g. `provider.no-route` when the
+            // session's model is unavailable) carry a human `message`.
+            // Render that as a quiet system line instead of the raw JSON
+            // blob — the note banner already shows it in red; this keeps
+            // the message history readable after a reload.
+            let message = part
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !message.is_empty() {
+                log::debug!("feed: history part {other:?} → notice: {message:?}");
+                PartView::Notice {
+                    text: message.to_string(),
+                }
+            } else {
+                log::debug!("feed: unknown history part type {other:?}, showing raw");
+                PartView::Unknown {
+                    raw: part.to_string(),
+                }
+            }
         }
     }
 }
@@ -1239,6 +1270,51 @@ mod tests {
         st.apply(&ev("session.error", json!({"sessionID": "ses_1", "error": {"name": "APIError", "data": {"message": "rate limited"}}})));
         assert!(!st.feed.busy);
         assert_eq!(st.feed.note.as_deref(), Some("APIError: rate limited"));
+    }
+
+    #[test]
+    fn failed_execution_sets_note_and_clears_busy() {
+        // A failed run (e.g. the session's model is unavailable) must
+        // surface its reason as the note banner, not just stop the busy
+        // flag — otherwise the chat shows no cause at all.
+        let mut st = FeedState::new();
+        st.feed.busy = true;
+        st.apply(&ev("session.execution.started", json!({"sessionID": "ses_1"})));
+        st.apply(&ev(
+            "session.execution.failed",
+            json!({"sessionID": "ses_1",
+                   "error": {"type": "provider.no-route",
+                             "message": "Model unavailable: nosuchprov/nosuchmodel"}}),
+        ));
+        assert!(!st.feed.busy);
+        assert_eq!(
+            st.feed.note.as_deref(),
+            Some("provider.no-route: Model unavailable: nosuchprov/nosuchmodel")
+        );
+    }
+
+    #[test]
+    fn error_part_with_message_becomes_notice() {
+        // The history of a failed run carries a `provider.no-route` part
+        // with a human message; it must render as a quiet system line,
+        // not as a raw JSON blob.
+        let mut st = FeedState::new();
+        let messages: Vec<Message> = vec![serde_json::from_value(json!({
+            "id": "msg_a", "type": "assistant", "time": {"created": 2},
+            "model": {"id": "nosuchmodel", "providerID": "nosuchprov"},
+            "content": [
+                {"type": "provider.no-route",
+                 "message": "Model unavailable: nosuchprov/nosuchmodel"}
+            ]
+        }))
+        .unwrap()];
+        st.load_history(&messages);
+        match &st.feed.messages[0].parts[0] {
+            PartView::Notice { text } => {
+                assert_eq!(text, "Model unavailable: nosuchprov/nosuchmodel")
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
